@@ -1,4 +1,4 @@
- =========================================================
+# =========================================================
 # 1. DEPENDENCIAS Y CACHÉ DE NODE / NPM
 # =========================================================
 /node_modules
@@ -12,11 +12,12 @@
 .npm/
 
 # =========================================================
-# 2. NEXT.JS Y TYPESCRIPT
+# 2. NEXT.JS, VERCEL Y TYPESCRIPT
 # =========================================================
 /.next/
 /out/
 /build
+/.vercel
 next-env.d.ts
 *.tsbuildinfo
 
@@ -24,10 +25,8 @@ next-env.d.ts
 # 3. AWS AMPLIFY GEN 2 Y CDK (NUNCA SUBIR SALIDAS LOCALES)
 # =========================================================
 .amplify/
-amplify_outputs.json
-amplify_outputs.dart
-amplifyconfiguration.json
-amplifyconfiguration.dart
+amplify_outputs*
+amplifyconfiguration*
 cdk.out/
 .aws-sam/
 amplify/.temp/
@@ -79,19 +78,3 @@ Desktop.ini
 .idea/
 .vscode/*
 !.vscode/extensions.json
-# env files (can opt-in for committing if needed)
-.env*
-
-# vercel
-.vercel
-
-# typescript
-*.tsbuildinfo
-next-env.d.ts
-
-
-# amplify
-node_modules
-.amplify
-amplify_outputs*
-amplifyconfiguration*

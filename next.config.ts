@@ -26,7 +26,7 @@ const ContentSecurityPolicy = [
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob: https://*.amazonaws.com",
-  `connect-src 'self'${isDev ? ' ws: wss:' : ''} https://*.amazonaws.com https://*.amazoncognito.com https://challenges.cloudflare.com`,
+  `connect-src 'self'${isDev ? ' ws: wss:' : ''} https://*.amazonaws.com wss://*.amazonaws.com https://*.amazoncognito.com https://challenges.cloudflare.com`,
   "frame-src https://challenges.cloudflare.com",
   "frame-ancestors 'none'",
   "base-uri 'self'",
@@ -36,6 +36,9 @@ const ContentSecurityPolicy = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false, // Oculta X-Powered-By: Next.js
+  outputFileTracingIncludes: {
+    '/**': ['./amplify_outputs.json'],
+  },
   ...(isDev && devAllowedOrigins.length > 0
     ? { allowedDevOrigins: devAllowedOrigins }
     : {}),

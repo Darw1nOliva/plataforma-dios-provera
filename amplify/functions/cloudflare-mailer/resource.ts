@@ -7,7 +7,7 @@ export const cloudflareMailer = defineFunction({
   environment: {
     CLOUDFLARE_ACCOUNT_ID: secret('CLOUDFLARE_ACCOUNT_ID'),
     CLOUDFLARE_EMAIL_API_TOKEN: secret('CLOUDFLARE_EMAIL_API_TOKEN'),
-    MAIL_FROM_ADDRESS: 'notificaciones@tudominio.org',
+    MAIL_FROM_ADDRESS: 'notificaciones@addiosproveera.org',
     MAIL_FROM_NAME: 'Iglesia Dios Proveerá',
   },
 });

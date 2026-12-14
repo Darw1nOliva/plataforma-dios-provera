@@ -1,9 +1,11 @@
 import { defineBackend } from '@aws-amplify/backend';
+import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { auth } from './auth/resource';
 import { data } from './data/resource';
 import { storage } from './storage/resource';
 import { cloudflareMailer } from './functions/cloudflare-mailer/resource';
 import { imageSanitizer } from './functions/image-sanitizer/resource';
+import { authSecurity } from './functions/auth-security/resource';
 
 const backend = defineBackend({
   auth,
@@ -11,6 +13,7 @@ const backend = defineBackend({
   storage,
   cloudflareMailer,
   imageSanitizer,
+  authSecurity,
 });
 
 // Endurecimiento de Amazon Cognito (Normativa NIST SP 800-63B / OWASP ASVS)
@@ -45,3 +48,25 @@ cfnUserPoolClient.tokenValidityUnits = {
   idToken: 'minutes',
   refreshToken: 'days',
 };
+
+// 5. Permisos mínimos estrictos para la Lambda auth-security
+const userProfileTable = backend.data.resources.tables['UserProfile'];
+const auditLogTable = backend.data.resources.tables['SecurityAuditLog'];
+
+userProfileTable.grantReadWriteData(backend.authSecurity.resources.lambda);
+auditLogTable.grantWriteData(backend.authSecurity.resources.lambda);
+
+backend.authSecurity.addEnvironment('USER_POOL_ID', backend.auth.resources.userPool.userPoolId);
+backend.authSecurity.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
+backend.authSecurity.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
+
+backend.authSecurity.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    actions: [
+      'cognito-idp:ListUsers',
+      'cognito-idp:AdminSetUserMFAPreference',
+      'cognito-idp:AdminUserGlobalSignOut',
+    ],
+    resources: [backend.auth.resources.userPool.userPoolArn],
+  })
+);

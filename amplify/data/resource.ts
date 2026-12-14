@@ -1,4 +1,5 @@
 import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
+import { authSecurity } from '../functions/auth-security/resource';
 
 const schema = a.schema({
   // Perfil institucional y permisos transversales v2.0 verificados en servidor
@@ -67,6 +68,51 @@ const schema = a.schema({
       allow.authenticated().to(['read']),
       allow.groups(['SA', 'ADM']).to(['create', 'update']),
     ]),
+
+  // =========================================================
+  // MUTACIONES DE SEGURIDAD — MÓDULO 1 (RESPALDADAS POR LAMBDA)
+  // =========================================================
+  BackupCodesPayload: a.customType({
+    codes: a.string().array().required(),
+    remainingCount: a.integer().required(),
+    generatedAt: a.datetime().required(),
+  }),
+
+  MfaRecoveryResult: a.customType({
+    ok: a.boolean().required(),
+    remainingCount: a.integer(),
+    message: a.string().required(),
+  }),
+
+  AuditEventResult: a.customType({
+    ok: a.boolean().required(),
+  }),
+
+  generateBackupCodes: a
+    .mutation()
+    .returns(a.ref('BackupCodesPayload'))
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(authSecurity)),
+
+  recoverMfaWithBackupCode: a
+    .mutation()
+    .arguments({
+      email: a.string().required(),
+      backupCode: a.string().required(),
+    })
+    .returns(a.ref('MfaRecoveryResult'))
+    .authorization((allow) => [allow.guest()])
+    .handler(a.handler.function(authSecurity)),
+
+  logAuthEvent: a
+    .mutation()
+    .arguments({
+      action: a.string().required(),
+      details: a.string(),
+    })
+    .returns(a.ref('AuditEventResult'))
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(authSecurity)),
 });
 
 export type Schema = ClientSchema<typeof schema>;

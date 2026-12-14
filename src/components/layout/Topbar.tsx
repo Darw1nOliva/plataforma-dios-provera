@@ -2,12 +2,14 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Moon, Sun, ShieldCheck } from 'lucide-react';
+import { Moon, Sun, ShieldCheck, UserCheck } from 'lucide-react';
 import { useTheme } from './ThemeProvider';
+import { useAuth } from '@/components/auth/AuthProvider';
 
 export function Topbar() {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
+  const { session, openAccountModal } = useAuth();
   const isAdmin = pathname.startsWith('/admin');
 
   return (
@@ -33,19 +35,38 @@ export function Topbar() {
           </Link>
         </div>
 
-        <button
-          type="button"
-          onClick={toggleTheme}
-          className="theme-toggle-btn"
-          aria-label={theme === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
-        >
-          <span className="theme-icon-pill">
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-          </span>
-          <span className="hidden sm:inline">
-            {theme === 'dark' ? 'Modo Claro' : 'Rojo Brasa'}
-          </span>
-        </button>
+        <div className="flex items-center gap-2">
+          {session && (
+            <button
+              type="button"
+              onClick={openAccountModal}
+              className="theme-toggle-btn"
+              title="Abrir Mi Cuenta y Seguridad"
+            >
+              <span className="theme-icon-pill">
+                <UserCheck className="w-3.5 h-3.5" />
+              </span>
+              <span className="hidden md:inline max-w-[140px] truncate">{session.fullName}</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-accent-soft text-accent border border-accent">
+                {session.baseRole}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleTheme}
+            className="theme-toggle-btn"
+            aria-label={theme === 'dark' ? 'Cambiar a Modo Claro' : 'Cambiar a Modo Oscuro'}
+          >
+            <span className="theme-icon-pill">
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </span>
+            <span className="hidden sm:inline">
+              {theme === 'dark' ? 'Modo Claro' : 'Rojo Brasa'}
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   );
