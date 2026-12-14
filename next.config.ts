@@ -2,6 +2,24 @@ import type { NextConfig } from 'next';
 
 const isDev = process.env.NODE_ENV === 'development';
 
+/**
+ * Lee orígenes permitidos solo en desarrollo desde DEV_ALLOWED_ORIGINS (.env.local).
+ * Acepta lista separada por comas: IPs locales, DNS internos o dominios de prueba.
+ * Limpia automáticamente protocolos (http://) o puertos (:3000) si se escriben por error.
+ */
+const devAllowedOrigins = isDev
+  ? (process.env.DEV_ALLOWED_ORIGINS ?? '')
+      .split(',')
+      .map((entry) =>
+        entry
+          .trim()
+          .replace(/^https?:\/\//i, '')
+          .replace(/\/.*$/, '')
+          .replace(/:\d+$/, '')
+      )
+      .filter(Boolean)
+  : [];
+
 const ContentSecurityPolicy = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''} https://challenges.cloudflare.com`,
@@ -18,6 +36,9 @@ const ContentSecurityPolicy = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false, // Oculta X-Powered-By: Next.js
+  ...(isDev && devAllowedOrigins.length > 0
+    ? { allowedDevOrigins: devAllowedOrigins }
+    : {}),
   turbopack: {
     rules: {
       '*.css': {
