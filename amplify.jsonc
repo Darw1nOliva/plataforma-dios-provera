@@ -1,4 +1,9 @@
 {
+  "name": "plataforma-dios-provera",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
   "deploy": {
     "install": "npm ci",
     "build": "npx ampx generate outputs --stack $AMPLIFY_BACKEND_STACK && npx @aws-amplifygen3/adapter-nextjs",
