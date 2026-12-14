@@ -1,6 +1,6 @@
-# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
-
-# dependencies
+ =========================================================
+# 1. DEPENDENCIAS Y CACHÉ DE NODE / NPM
+# =========================================================
 /node_modules
 /.pnp
 .pnp.*
@@ -9,27 +9,76 @@
 !.yarn/plugins
 !.yarn/releases
 !.yarn/versions
+.npm/
 
-# testing
-/coverage
-
-# next.js
+# =========================================================
+# 2. NEXT.JS Y TYPESCRIPT
+# =========================================================
 /.next/
 /out/
-
-# production
 /build
+next-env.d.ts
+*.tsbuildinfo
 
-# misc
-.DS_Store
+# =========================================================
+# 3. AWS AMPLIFY GEN 2 Y CDK (NUNCA SUBIR SALIDAS LOCALES)
+# =========================================================
+.amplify/
+amplify_outputs.json
+amplify_outputs.dart
+amplifyconfiguration.json
+amplifyconfiguration.dart
+cdk.out/
+.aws-sam/
+amplify/.temp/
+
+# =========================================================
+# 4. CIBERSEGURIDAD — SECRETOS, VARIABLES Y LLAVES PRIVADAS
+# =========================================================
+.env
+.env.*
+!.env.example
+.aws/
 *.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.crt
+*credentials*.json
+*secret*.json
 
-# debug
+# Respaldos locales de bases de datos o volcados de prueba
+*.sql
+*.sqlite
+*.sqlite3
+*.bak
+*.dump
+
+# =========================================================
+# 5. LOGS, PRUEBAS Y COBERTURA
+# =========================================================
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
+/coverage
+/playwright-report/
+/test-results/
 
+# =========================================================
+# 6. WINDOWS, MACOS Y EDITORES (VS CODE / IDE)
+# =========================================================
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+.DS_Store
+*.swp
+*.swo
+*~
+.idea/
+.vscode/*
+!.vscode/extensions.json
 # env files (can opt-in for committing if needed)
 .env*
 

@@ -1,69 +1,124 @@
-import Image from "next/image";
+import Link from 'next/link';
+import { ShieldCheck, Lock, Mail, Image as ImageIcon, CheckCircle2 } from 'lucide-react';
+import { formatHondurasDateTime, formatLempiras } from '@/lib/security/formatters';
+import { resolvePermissions } from '@/lib/security/rbac';
 
-export default function Home() {
+export default function ModuleZeroCheckPage() {
+  const saPerms = resolvePermissions({
+    userId: 'demo-sa',
+    email: 'seguridad@iglesia.org',
+    fullName: 'Super Administrador',
+    baseRole: 'SA',
+    capabilities: { finance: false, activities: false, media: false, generalTreasury: false },
+  });
+
+  const opFinancePerms = resolvePermissions({
+    userId: 'demo-tes',
+    email: 'tesorero@iglesia.org',
+    fullName: 'Tesorero Departamental',
+    baseRole: 'OP',
+    departmentId: 'jovenes',
+    capabilities: { finance: true, activities: false, media: false, generalTreasury: false },
+  });
+
+  const nowHonduras = formatHondurasDateTime(new Date());
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+    <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 sm:py-16 space-y-10">
+      <div className="editorial-card-static rounded-3xl p-6 sm:p-10 space-y-5 relative overflow-hidden">
+        <div className="absolute -right-12 -top-12 w-40 h-40 rounded-full bg-accent-soft blur-2xl pointer-events-none" />
+
+        <div className="inline-flex items-center gap-2.5 px-4 py-1.5 rounded-full bg-tinta2 border border-linea">
+          <span className="relative flex h-2 w-2">
+            <span className="pulse-ring absolute inline-flex h-full w-full rounded-full bg-accent" />
+            <span className="relative inline-flex rounded-full h-2 w-2 bg-accent" />
+          </span>
+          <span className="font-display text-xs tracking-[0.2em] uppercase text-oroclaro">
+            Validación Módulo 0 · Plantilla Maestra Segura
+          </span>
+        </div>
+
+        <h1 className="editorial-title text-4xl sm:text-6xl leading-[1.04]">
+          Iglesia Dios <em>Proveerá</em>
+        </h1>
+
+        <p className="text-sm sm:text-base text-muted max-w-2xl leading-relaxed">
+          Si estás viendo esta pantalla con fondo cálido interactivo, acentos en{' '}
+          <span className="text-accent font-semibold">Rojo Brasa</span> y puedes alternar a{' '}
+          <span className="text-crema font-semibold">Modo Claro</span> desde la barra superior, el
+          Design System v8.7 en Tailwind v4 quedó calibrado correctamente.
+        </p>
+
+        <div className="flex flex-wrap gap-3 pt-2">
+          <Link
+            href="/admin"
+            className="px-6 py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent transition inline-flex items-center gap-2 shadow-lg"
+          >
+            <Lock className="w-4 h-4" />
+            Probar bloqueo de /admin (Proxy Next.js 16)
+          </Link>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
+        <div className="editorial-card rounded-3xl p-6 space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent flex items-center justify-center text-accent">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <p className="eyebrow">Segregación SoD (v2.0)</p>
+          <h2 className="font-serif text-2xl text-crema">Control de Finanzas</h2>
+          <ul className="text-xs text-muted space-y-1.5">
+            <li className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              SA crea borradores financieros:{' '}
+              <strong className="text-crema">{String(saPerms.canCreateFinanceDraft)}</strong> (esperado: false)
+            </li>
+            <li className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              Tesorero crea borradores:{' '}
+              <strong className="text-crema">{String(opFinancePerms.canCreateFinanceDraft)}</strong> (esperado: true)
+            </li>
+            <li className="flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+              Tesorero auto-publica mes:{' '}
+              <strong className="text-crema">{String(opFinancePerms.canValidateOrPublishFinance)}</strong> (esperado: false)
+            </li>
+          </ul>
+        </div>
+
+        <div className="editorial-card rounded-3xl p-6 space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent flex items-center justify-center text-accent">
+            <Lock className="w-5 h-5" />
+          </div>
+          <p className="eyebrow">Localización Honduras</p>
+          <h2 className="font-serif text-2xl text-crema">Moneda y Horario</h2>
+          <p className="display-num text-3xl text-crema">{formatLempiras(15750.5)}</p>
+          <p className="text-xs text-muted">Hora oficial Tegucigalpa: {nowHonduras}</p>
+        </div>
+
+        <div className="editorial-card rounded-3xl p-6 space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent flex items-center justify-center text-accent">
+            <ImageIcon className="w-5 h-5" />
+          </div>
+          <p className="eyebrow">Anti-Malware S3</p>
+          <h2 className="font-serif text-2xl text-crema">Cuarentena + Sharp</h2>
+          <p className="text-xs text-muted leading-relaxed">
+            Subida aislada a <code>quarantine/</code>, verificación de Magic Bytes, límite 5 MB y
+            re-codificación limpia a WebP en <code>media-clean/</code>.
           </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
+
+        <div className="editorial-card rounded-3xl p-6 space-y-3">
+          <div className="w-10 h-10 rounded-xl bg-accent-soft border border-accent flex items-center justify-center text-accent">
+            <Mail className="w-5 h-5" />
+          </div>
+          <p className="eyebrow">Cloudflare Email</p>
+          <h2 className="font-serif text-2xl text-crema">Envío Autenticado</h2>
+          <p className="text-xs text-muted leading-relaxed">
+            REST API vía AWS Lambda con SPF/DKIM/DMARC y secretos en Amplify Secrets Manager.
+          </p>
         </div>
-      </main>
-    </div>
+      </div>
+    </section>
   );
 }

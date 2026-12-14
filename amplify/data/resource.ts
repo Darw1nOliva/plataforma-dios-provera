@@ -1,17 +1,72 @@
 import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
 
-/*== STEP 1 ===============================================================
-The section below creates a Todo database table with a "content" field. Try
-adding a new "isDone" field as a boolean. The authorization rule below
-specifies that any unauthenticated user can "create", "read", "update", 
-and "delete" any "Todo" records.
-=========================================================================*/
 const schema = a.schema({
-  Todo: a
+  // Perfil institucional y permisos transversales v2.0 verificados en servidor
+  UserProfile: a
     .model({
-      content: a.string(),
+      userId: a.id().required(),
+      email: a.email().required(),
+      fullName: a.string().required(),
+      baseRole: a.enum(['SA', 'ADM', 'LIDER', 'OP', 'AUD', 'MIEM']),
+      departmentId: a.string(),
+      canFinance: a.boolean().default(false),
+      canActivities: a.boolean().default(false),
+      canMedia: a.boolean().default(false),
+      canGeneralTreasury: a.boolean().default(false),
+      status: a.enum(['ACTIVE', 'FIRST_LOGIN', 'DISABLED']),
+      mfaConfiguredAt: a.datetime(),
+      backupCodesHashes: a.string().array(),
+      webauthnEnabled: a.boolean().default(false),
+      lastLoginAt: a.datetime(),
+      auditExpiryDate: a.date(),
     })
-    .authorization((allow) => [allow.guest()]),
+    .identifier(['userId'])
+    .authorization((allow) => [
+      allow.ownerDefinedIn('userId').to(['read']),
+      allow.groups(['SA', 'ADM']).to(['read', 'create', 'update']),
+      allow.group('AUD').to(['read']),
+    ]),
+
+  // Bitácora Global de Ciberseguridad (INMUTABLE: sin update ni delete para nadie)
+  SecurityAuditLog: a
+    .model({
+      timestamp: a.datetime().required(),
+      actorUserId: a.string().required(),
+      actorEmail: a.string().required(),
+      actorRole: a.string().required(),
+      action: a.string().required(),
+      targetResource: a.string(),
+      method: a.string().required(),
+      outcome: a.enum(['SUCCESS', 'REJECTED', 'BLOCKED', 'FAILED']),
+      ipAddress: a.string(),
+      details: a.string(),
+    })
+    .authorization((allow) => [
+      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
+    ]),
+
+  // Configuración Global del Sitio (Moneda HNL, Zona Horaria, Identidad Pública)
+  SiteSettings: a
+    .model({
+      settingKey: a.id().required(),
+      churchName: a.string().required(),
+      city: a.string().required(),
+      currencyCode: a.string().default('HNL'),
+      currencySymbol: a.string().default('L.'),
+      timezone: a.string().default('America/Tegucigalpa'),
+      logoKey: a.string(),
+      motto: a.string(),
+      welcomeTitle: a.string(),
+      paypalEnabled: a.boolean().default(false),
+      updatedBy: a.string(),
+      updatedAt: a.datetime(),
+    })
+    .identifier(['settingKey'])
+    .authorization((allow) => [
+      allow.guest().to(['read']),
+      allow.authenticated().to(['read']),
+      allow.groups(['SA', 'ADM']).to(['create', 'update']),
+    ]),
 });
 
 export type Schema = ClientSchema<typeof schema>;
@@ -19,35 +74,9 @@ export type Schema = ClientSchema<typeof schema>;
 export const data = defineData({
   schema,
   authorizationModes: {
-    defaultAuthorizationMode: 'identityPool',
+    defaultAuthorizationMode: 'userPool',
+    apiKeyAuthorizationMode: {
+      expiresInDays: 30,
+    },
   },
 });
-
-/*== STEP 2 ===============================================================
-Go to your frontend source code. From your client-side code, generate a
-Data client to make CRUDL requests to your table. (THIS SNIPPET WILL ONLY
-WORK IN THE FRONTEND CODE FILE.)
-
-Using JavaScript or Next.js React Server Components, Middleware, Server 
-Actions or Pages Router? Review how to generate Data clients for those use
-cases: https://docs.amplify.aws/gen2/build-a-backend/data/connect-to-API/
-=========================================================================*/
-
-/*
-"use client"
-import { generateClient } from "aws-amplify/data";
-import type { Schema } from "@/amplify/data/resource";
-
-const client = generateClient<Schema>() // use this Data client for CRUDL requests
-*/
-
-/*== STEP 3 ===============================================================
-Fetch records from the database and use them in your frontend component.
-(THIS SNIPPET WILL ONLY WORK IN THE FRONTEND CODE FILE.)
-=========================================================================*/
-
-/* For example, in a React component, you can use this snippet in your
-  function's RETURN statement */
-// const { data: todos } = await client.models.Todo.list()
-
-// return <ul>{todos.map(todo => <li key={todo.id}>{todo.content}</li>)}</ul>
