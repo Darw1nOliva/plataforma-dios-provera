@@ -1,8 +1,10 @@
 import { type ClientSchema, a, defineData } from '@aws-amplify/backend';
 import { authSecurity } from '../functions/auth-security/resource';
+import { userAdmin } from '../functions/user-admin/resource';
 
 const schema = a.schema({
   // Perfil institucional y permisos transversales v2.0 verificados en servidor
+  // Zero Trust: toda creación/modificación ocurre exclusivamente vía Lambdas autorizadas
   UserProfile: a
     .model({
       userId: a.id().required(),
@@ -24,8 +26,7 @@ const schema = a.schema({
     .identifier(['userId'])
     .authorization((allow) => [
       allow.ownerDefinedIn('userId').to(['read']),
-      allow.groups(['SA', 'ADM']).to(['read', 'create', 'update']),
-      allow.group('AUD').to(['read']),
+      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
     ]),
 
   // Bitácora Global de Ciberseguridad (INMUTABLE: sin update ni delete para nadie)
@@ -113,6 +114,95 @@ const schema = a.schema({
     .returns(a.ref('AuditEventResult'))
     .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(authSecurity)),
+
+  // =========================================================
+  // MUTACIONES DE GESTIÓN DE USUARIOS — MÓDULO 2 (ZERO TRUST)
+  // =========================================================
+  StepUpChallengeResult: a.customType({
+    ok: a.boolean().required(),
+    expiresAt: a.datetime(),
+    maskedEmail: a.string(),
+    message: a.string().required(),
+  }),
+
+  AdminUserActionResult: a.customType({
+    ok: a.boolean().required(),
+    userId: a.string(),
+    email: a.string(),
+    baseRole: a.string(),
+    mailSent: a.boolean(),
+    message: a.string().required(),
+  }),
+
+  requestAdminStepUpCode: a
+    .mutation()
+    .arguments({
+      action: a.string().required(),
+      targetUserId: a.string(),
+    })
+    .returns(a.ref('StepUpChallengeResult'))
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
+    .handler(a.handler.function(userAdmin)),
+
+  adminCreateUser: a
+    .mutation()
+    .arguments({
+      email: a.string().required(),
+      fullName: a.string().required(),
+      baseRole: a.string().required(),
+      departmentId: a.string(),
+      canFinance: a.boolean(),
+      canActivities: a.boolean(),
+      canMedia: a.boolean(),
+      canGeneralTreasury: a.boolean(),
+      auditExpiryDate: a.string(),
+      stepUpCode: a.string(),
+    })
+    .returns(a.ref('AdminUserActionResult'))
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
+    .handler(a.handler.function(userAdmin)),
+
+  adminUpdateUser: a
+    .mutation()
+    .arguments({
+      targetUserId: a.id().required(),
+      fullName: a.string().required(),
+      baseRole: a.string().required(),
+      departmentId: a.string(),
+      canFinance: a.boolean(),
+      canActivities: a.boolean(),
+      canMedia: a.boolean(),
+      canGeneralTreasury: a.boolean(),
+      auditExpiryDate: a.string(),
+      reason: a.string(),
+      stepUpCode: a.string(),
+    })
+    .returns(a.ref('AdminUserActionResult'))
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
+    .handler(a.handler.function(userAdmin)),
+
+  adminSetUserStatus: a
+    .mutation()
+    .arguments({
+      targetUserId: a.id().required(),
+      enabled: a.boolean().required(),
+      reason: a.string().required(),
+      stepUpCode: a.string(),
+    })
+    .returns(a.ref('AdminUserActionResult'))
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
+    .handler(a.handler.function(userAdmin)),
+
+  adminResetUserMfa: a
+    .mutation()
+    .arguments({
+      targetUserId: a.id().required(),
+      reason: a.string().required(),
+      stepUpCode: a.string(),
+    })
+    .returns(a.ref('AdminUserActionResult'))
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
+    .handler(a.handler.function(userAdmin)),
 });
 
 export type Schema = ClientSchema<typeof schema>;

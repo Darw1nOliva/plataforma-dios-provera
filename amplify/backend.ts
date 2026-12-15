@@ -6,6 +6,7 @@ import { storage } from './storage/resource';
 import { cloudflareMailer } from './functions/cloudflare-mailer/resource';
 import { imageSanitizer } from './functions/image-sanitizer/resource';
 import { authSecurity } from './functions/auth-security/resource';
+import { userAdmin } from './functions/user-admin/resource';
 
 const backend = defineBackend({
   auth,
@@ -14,6 +15,7 @@ const backend = defineBackend({
   cloudflareMailer,
   imageSanitizer,
   authSecurity,
+  userAdmin,
 });
 
 // Endurecimiento de Amazon Cognito (Normativa NIST SP 800-63B / OWASP ASVS)
@@ -49,7 +51,7 @@ cfnUserPoolClient.tokenValidityUnits = {
   refreshToken: 'days',
 };
 
-// 5. Permisos mínimos estrictos para la Lambda auth-security
+// 5. Permisos mínimos estrictos para la Lambda auth-security (Módulo 1)
 const userProfileTable = backend.data.resources.tables['UserProfile'];
 const auditLogTable = backend.data.resources.tables['SecurityAuditLog'];
 
@@ -64,6 +66,34 @@ backend.authSecurity.resources.lambda.addToRolePolicy(
   new PolicyStatement({
     actions: [
       'cognito-idp:ListUsers',
+      'cognito-idp:AdminSetUserMFAPreference',
+      'cognito-idp:AdminUserGlobalSignOut',
+    ],
+    resources: [backend.auth.resources.userPool.userPoolArn],
+  })
+);
+
+// 6. Permisos mínimos estrictos para la Lambda user-admin (Módulo 2)
+userProfileTable.grantReadWriteData(backend.userAdmin.resources.lambda);
+auditLogTable.grantWriteData(backend.userAdmin.resources.lambda);
+
+backend.userAdmin.addEnvironment('USER_POOL_ID', backend.auth.resources.userPool.userPoolId);
+backend.userAdmin.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
+backend.userAdmin.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
+
+backend.userAdmin.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    actions: [
+      'cognito-idp:ListUsers',
+      'cognito-idp:ListUsersInGroup',
+      'cognito-idp:AdminGetUser',
+      'cognito-idp:AdminCreateUser',
+      'cognito-idp:AdminUpdateUserAttributes',
+      'cognito-idp:AdminListGroupsForUser',
+      'cognito-idp:AdminAddUserToGroup',
+      'cognito-idp:AdminRemoveUserFromGroup',
+      'cognito-idp:AdminDisableUser',
+      'cognito-idp:AdminEnableUser',
       'cognito-idp:AdminSetUserMFAPreference',
       'cognito-idp:AdminUserGlobalSignOut',
     ],

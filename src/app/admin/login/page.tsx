@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import QRCode from 'qrcode';
 import {
@@ -14,6 +14,8 @@ import {
   Download,
   Copy,
   RotateCcw,
+  Clock,
+  HelpCircle,
 } from 'lucide-react';
 import {
   confirmSignIn,
@@ -89,6 +91,16 @@ function AdminLoginContent() {
     }
   }, [session, step, router, safeNext]);
 
+  const resetToCredentials = () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setPassword('');
+    setNewPassword('');
+    setConfirmNewPassword('');
+    setTotpCode('');
+    setStep('CREDENTIALS');
+  };
+
   const finishAuthenticatedFlow = async (emitInitialBackupCodes = false) => {
     if (emitInitialBackupCodes) {
       holdForBackupCodesRef.current = true;
@@ -125,303 +137,318 @@ function AdminLoginContent() {
           await refreshSession();
           return;
         }
-        setErrorMsg(
-          'MFA TOTP activado, pero no se recibieron los 8 códigos automáticamente. Genéralos en «Mi Cuenta → 8 Códigos de Respaldo».'
-        );
-      } catch (bcErr) {
-        console.error('[BACKUP_CODES_ERROR]', bcErr);
+      } catch (backupErr) {
+        console.error('[BACKUP_CODES_ERROR]', backupErr);
       }
-      holdForBackupCodesRef.current = false;
     }
 
+    holdForBackupCodesRef.current = false;
     await refreshSession();
     router.replace(safeNext);
     router.refresh();
   };
 
   const handleNextStep = async (
-    nextStep: {
-      signInStep: string;
-      missingAttributes?: string[];
-      totpSetupDetails?: {
-        sharedSecret: string;
-        getSetupUri: (appName: string, accountName?: string) => URL;
-      };
-    },
-    wasTotpSetup = false
+    nextStep: Awaited<ReturnType<typeof signIn>>['nextStep'],
+    currentEmail: string
   ) => {
     switch (nextStep.signInStep) {
-      case 'DONE':
-        await finishAuthenticatedFlow(wasTotpSetup);
-        break;
+      case 'DONE': {
+        await finishAuthenticatedFlow(false);
+        return;
+      }
 
       case 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED': {
         const missing = nextStep.missingAttributes ?? [];
-        const needsName = missing.includes('name');
-        setMissingNameAttr(needsName);
+        setMissingNameAttr(missing.includes('name'));
         setStep('NEW_PASSWORD');
         setInfoMsg(
-          needsName
-            ? 'Completa tu nombre completo y define una contraseña personal robusta de mínimo 12 caracteres.'
-            : 'Por seguridad, define una contraseña personal robusta de mínimo 12 caracteres.'
+          'Tu contraseña temporal expiró o es de primer ingreso. Define una contraseña personal segura.'
         );
-        break;
+        return;
       }
 
       case 'CONTINUE_SIGN_IN_WITH_TOTP_SETUP': {
-        const details = nextStep.totpSetupDetails;
-        if (details?.sharedSecret) {
-          const uri = buildStandardTotpUri(details.sharedSecret, email);
-          const qrDataUrl = await QRCode.toDataURL(uri, {
-            width: 260,
-            margin: 3,
-            errorCorrectionLevel: 'M',
-            color: { dark: '#000000', light: '#FFFFFF' },
-          });
-          setTotpSecret(details.sharedSecret);
-          setTotpQrUrl(qrDataUrl);
-          setCopiedSecret(false);
-        }
+        const secret = nextStep.totpSetupDetails.sharedSecret;
+        const uri = buildStandardTotpUri(secret, currentEmail);
+        const qrDataUrl = await QRCode.toDataURL(uri, {
+          width: 240,
+          margin: 2,
+          color: { dark: '#111111', light: '#FFFFFF' },
+        });
+        setTotpSecret(secret);
+        setTotpQrUrl(qrDataUrl);
         setTotpCode('');
         setStep('TOTP_SETUP');
         setInfoMsg(
-          'Escanea este QR nuevo (si ya tenías un intento previo en tu app, bórralo primero) e ingresa el código de 6 dígitos antes de 3 minutos.'
+          'Escanea el código QR con tu app autenticadora e ingresa el código de 6 dígitos para activar MFA obligatorio.'
         );
-        break;
-      }
-
-      case 'CONFIRM_SIGN_IN_WITH_TOTP_CODE':
-        setTotpCode('');
-        setStep('TOTP_VERIFY');
-        setInfoMsg('Abre tu aplicación autenticadora e ingresa el código de 6 dígitos.');
-        break;
-
-      default:
-        setErrorMsg(
-          `Paso de autenticación no soportado (${nextStep.signInStep}). Contacta al Super Administrador.`
-        );
-    }
-  };
-
-  const resetLoginFlow = async () => {
-    setBusy(true);
-    try {
-      await signOut().catch(() => {});
-    } finally {
-      setBusy(false);
-      setTotpCode('');
-      setTotpSecret('');
-      setTotpQrUrl('');
-      setErrorMsg(null);
-      setInfoMsg(null);
-      setStep('CREDENTIALS');
-    }
-  };
-
-  const handleCredentialsSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!amplifyConfigured) return;
-    setBusy(true);
-    setErrorMsg(null);
-    setInfoMsg(null);
-
-    try {
-      const result = await signIn({
-        username: email.trim().toLowerCase(),
-        password,
-      });
-      await handleNextStep(result.nextStep);
-    } catch (err) {
-      const errName = err instanceof Error ? err.name : '';
-      if (errName === 'UserAlreadyAuthenticatedException') {
-        await refreshSession();
-        router.replace(safeNext);
         return;
       }
-      // Mensaje anti-enumeración (NIST SP 800-63B)
-      setErrorMsg('Correo o contraseña incorrectos, o tu cuenta no está habilitada.');
-    } finally {
-      setBusy(false);
+
+      case 'CONFIRM_SIGN_IN_WITH_TOTP_CODE': {
+        setTotpCode('');
+        setStep('TOTP_VERIFY');
+        setInfoMsg('Ingresa el código temporal de 6 dígitos generado por tu app autenticadora.');
+        return;
+      }
+
+      default: {
+        setErrorMsg(`Paso de autenticación no soportado: ${nextStep.signInStep}`);
+      }
     }
   };
 
-  const handleNewPasswordSubmit = async (e: React.FormEvent) => {
+  const handleCredentialsSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (missingNameAttr && fullNameInput.trim().length < 2) {
-      setErrorMsg('Por favor escribe tu nombre completo.');
+    if (!amplifyConfigured) {
+      setErrorMsg('La configuración de Amazon Cognito no está disponible en este entorno.');
       return;
     }
 
     setBusy(true);
     setErrorMsg(null);
+    setInfoMsg(null);
+
+    const normalizedEmail = email.trim().toLowerCase();
 
     try {
-      const result = await confirmSignIn({
-        challengeResponse: newPassword,
-        ...(missingNameAttr
-          ? {
-              options: {
-                userAttributes: {
-                  name: fullNameInput.trim(),
-                },
-              },
-            }
-          : {}),
+      // Limpia cualquier sesión residual previa antes de iniciar SRP
+      try {
+        await signOut();
+      } catch {
+        // Ignorar si no había sesión previa
+      }
+
+      const result = await signIn({
+        username: normalizedEmail,
+        password,
       });
-      await handleNextStep(result.nextStep);
+
+      await handleNextStep(result.nextStep, normalizedEmail);
     } catch (err) {
+      console.error('[LOGIN_SRP_ERROR]', err);
       setErrorMsg(
-        err instanceof Error ? err.message : 'La contraseña no cumple la política de seguridad.'
+        'No pudimos verificar tus credenciales. Revisa tu correo y contraseña, o verifica si tu cuenta está activa.'
       );
     } finally {
       setBusy(false);
     }
   };
 
-  const handleTotpSubmit = async (e: React.FormEvent, isInitialSetup: boolean) => {
+  const handleNewPasswordSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (totpCode.trim().length !== 6) return;
-    setBusy(true);
     setErrorMsg(null);
+    setInfoMsg(null);
 
+    const policy = checkPasswordPolicy(newPassword);
+    if (!policy.length || !policy.upper || !policy.lower || !policy.number || !policy.symbol) {
+      setErrorMsg('La nueva contraseña no cumple con todos los requisitos de seguridad.');
+      return;
+    }
+
+    if (newPassword !== confirmNewPassword) {
+      setErrorMsg('Las contraseñas ingresadas no coinciden.');
+      return;
+    }
+
+    if (missingNameAttr && fullNameInput.trim().length < 3) {
+      setErrorMsg('Ingresa tu nombre completo para completar tu perfil institucional.');
+      return;
+    }
+
+    setBusy(true);
     try {
       const result = await confirmSignIn({
-        challengeResponse: totpCode.trim(),
+        challengeResponse: newPassword,
+        options: missingNameAttr
+          ? { userAttributes: { name: fullNameInput.trim() } }
+          : undefined,
       });
-      await handleNextStep(result.nextStep, isInitialSetup);
+      await handleNextStep(result.nextStep, email.trim().toLowerCase());
     } catch (err) {
-      const errName = err instanceof Error ? err.name : 'Error';
-      const errMessage = err instanceof Error ? err.message : '';
-      console.error('[TOTP_CONFIRM_ERROR]', errName, errMessage);
-
-      if (errName === 'NotAuthorizedException' || /session.*expired/i.test(errMessage)) {
-        setErrorMsg(
-          'La ventana de configuración (3 min) expiró en Cognito. Pulsa «Reiniciar intento», ingresa con tu nueva contraseña, borra el registro previo en tu app y escanea el QR nuevo.'
-        );
-      } else if (
-        errName === 'EnableSoftwareTokenMFAException' ||
-        errName === 'CodeMismatchException'
-      ) {
-        setErrorMsg(
-          `Código rechazado (${errName}). Verifica que: (1) escaneaste ESTE QR actual (borra intentos anteriores en tu app), (2) tu teléfono tenga la hora automática sincronizada y (3) uses los 6 dígitos vigentes.`
-        );
-      } else {
-        setErrorMsg(
-          `No se pudo verificar el código TOTP (${errName}${errMessage ? `: ${errMessage}` : ''}).`
-        );
-      }
+      console.error('[NEW_PASSWORD_ERROR]', err);
+      setErrorMsg('No se pudo actualizar tu contraseña. Verifica la política e intenta nuevamente.');
     } finally {
       setBusy(false);
     }
   };
 
-  const handleRecoverySubmit = async (e: React.FormEvent) => {
+  const handleTotpSubmit = async (e: FormEvent<HTMLFormElement>, isInitialSetup: boolean) => {
     e.preventDefault();
-    if (!amplifyConfigured) return;
-    setBusy(true);
     setErrorMsg(null);
     setInfoMsg(null);
 
+    const cleanCode = totpCode.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setErrorMsg('Ingresa un código TOTP válido de exactamente 6 dígitos.');
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const result = await confirmSignIn({
+        challengeResponse: cleanCode,
+      });
+
+      if (result.nextStep.signInStep === 'DONE') {
+        await finishAuthenticatedFlow(isInitialSetup);
+      } else {
+        await handleNextStep(result.nextStep, email.trim().toLowerCase());
+      }
+    } catch (err) {
+      console.error('[TOTP_VERIFY_ERROR]', err);
+      setErrorMsg(
+        'Código TOTP incorrecto o expirado. Verifica que la hora de tu dispositivo esté configurada en modo automático e intenta con el siguiente código.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBackupRecoverySubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setInfoMsg(null);
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !backupCodeInput.trim()) {
+      setErrorMsg('Ingresa tu correo institucional y uno de tus códigos de respaldo de 8 caracteres.');
+      return;
+    }
+
+    setBusy(true);
     try {
       const client = generateClient<Schema>();
+      // allow.guest() en Amplify Gen 2 usa el rol invitado de Cognito Identity Pool
       const { data, errors } = await client.mutations.recoverMfaWithBackupCode(
         {
-          email: email.trim().toLowerCase(),
+          email: cleanEmail,
           backupCode: backupCodeInput.trim(),
         },
         { authMode: 'identityPool' }
       );
 
-      if (errors?.length || !data?.ok) {
+      if (errors?.length) {
+        setErrorMsg(errors[0]?.message ?? 'No se pudo procesar la recuperación de MFA.');
+        return;
+      }
+
+      if (!data?.ok) {
         setErrorMsg(
-          data?.message ??
-            errors?.[0]?.message ??
-            'No pudimos validar el correo y código de respaldo.'
+          data?.message ?? 'No pudimos validar el correo y código de respaldo proporcionados.'
         );
         return;
       }
 
+      setInfoMsg(data.message);
       setBackupCodeInput('');
       setPassword('');
       setStep('CREDENTIALS');
-      setInfoMsg(data.message);
-    } catch {
-      setErrorMsg('Ocurrió un error al validar el código de respaldo. Intenta nuevamente.');
+    } catch (err) {
+      console.error('[MFA_BACKUP_RECOVERY_ERROR]', err);
+      setErrorMsg('Ocurrió un error al validar tu código de respaldo. Intenta nuevamente.');
     } finally {
       setBusy(false);
     }
   };
 
-  const pwdPolicy = checkPasswordPolicy(newPassword);
-  const newPwdValid =
-    (!missingNameAttr || fullNameInput.trim().length >= 2) &&
-    pwdPolicy.length &&
-    pwdPolicy.upper &&
-    pwdPolicy.lower &&
-    pwdPolicy.number &&
-    pwdPolicy.symbol &&
-    newPassword === confirmNewPassword;
+  const copyBackupCodes = async () => {
+    if (initialBackupCodes.length === 0) return;
+    await navigator.clipboard.writeText(initialBackupCodes.join('\n'));
+    setCopiedCodes(true);
+    window.setTimeout(() => setCopiedCodes(false), 2500);
+  };
 
-  const downloadInitialCodes = () => {
+  const downloadBackupCodes = () => {
     const content = [
-      'IGLESIA DIOS PROVEERÁ — CÓDIGOS DE RESPALDO MFA (UN SOLO USO)',
+      'IGLESIA DIOS PROVEERA — CODIGOS DE RESPALDO MFA (UN SOLO USO)',
       `Cuenta: ${email.trim().toLowerCase()}`,
-      'Guarda estos 8 códigos en un lugar seguro. Cada uno funciona UNA sola vez.',
+      'Guarda estos 8 codigos en un lugar fisico seguro o gestor de contrasenas.',
       '',
       ...initialBackupCodes.map((c, idx) => `${idx + 1}. ${c}`),
-    ].join('\n');
+    ].join('\r\n');
+
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'codigos-respaldo-mfa-iglesia-dios-provera.txt';
+    a.download = 'codigos-respaldo-mfa-dios-provera.txt';
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
 
-  return (
-    <section className="max-w-lg mx-auto px-4 py-12 sm:py-16">
-      <div className="editorial-card-static rounded-3xl p-6 sm:p-8 space-y-6 relative overflow-hidden">
-        <div className="absolute -right-10 -top-10 w-36 h-36 rounded-full bg-accent-soft blur-2xl pointer-events-none" />
+  const continueAfterBackupCodes = () => {
+    holdForBackupCodesRef.current = false;
+    router.replace(safeNext);
+    router.refresh();
+  };
 
+  const pwdPolicy = checkPasswordPolicy(newPassword);
+
+  return (
+    <section className="max-w-lg mx-auto px-4 sm:px-6 py-10 sm:py-14">
+      <div className="editorial-card-static rounded-3xl p-6 sm:p-8 space-y-6">
         {/* Encabezado */}
-        <div className="space-y-2 relative">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-tinta2 border border-linea">
-            <ShieldCheck className="w-3.5 h-3.5 text-accent" />
-            <span className="font-display text-[11px] tracking-[0.18em] uppercase text-oroclaro">
-              Amazon Cognito SRP · MFA TOTP Obligatorio
-            </span>
+        <div className="text-center space-y-2">
+          <div className="w-12 h-12 rounded-2xl bg-accent-soft text-accent border border-accent mx-auto flex items-center justify-center">
+            {step === 'TOTP_SETUP' || step === 'TOTP_VERIFY' ? (
+              <Smartphone className="w-6 h-6" />
+            ) : step === 'BACKUP_SHOW_ONCE' || step === 'RECOVERY_BACKUP_CODE' ? (
+              <KeyRound className="w-6 h-6" />
+            ) : (
+              <ShieldCheck className="w-6 h-6" />
+            )}
           </div>
-          <h1 className="editorial-title text-4xl leading-tight">
-            Acceso <em>Institucional</em>
+          <p className="eyebrow">Iglesia Dios Proveerá · Acceso Seguro</p>
+          <h1 className="editorial-title text-3xl sm:text-4xl">
+            {step === 'CREDENTIALS' && (
+              <>
+                Iniciar <em>Sesión</em>
+              </>
+            )}
+            {step === 'NEW_PASSWORD' && (
+              <>
+                Nueva <em>Contraseña</em>
+              </>
+            )}
+            {step === 'TOTP_SETUP' && (
+              <>
+                Configurar <em>MFA TOTP</em>
+              </>
+            )}
+            {step === 'TOTP_VERIFY' && (
+              <>
+                Verificación <em>TOTP</em>
+              </>
+            )}
+            {step === 'BACKUP_SHOW_ONCE' && (
+              <>
+                Códigos de <em>Respaldo</em>
+              </>
+            )}
+            {step === 'RECOVERY_BACKUP_CODE' && (
+              <>
+                Recuperar <em>Acceso MFA</em>
+              </>
+            )}
           </h1>
-          <p className="text-xs sm:text-sm text-muted">
-            Uso exclusivo para líderes, tesorería y personal autorizado de Iglesia Dios Proveerá.
-          </p>
         </div>
 
-        {!amplifyConfigured && (
-          <div className="rounded-2xl border border-oroclaro/40 bg-tinta2 p-4 flex items-start gap-3 text-xs">
-            <AlertTriangle className="w-4 h-4 text-oroclaro shrink-0 mt-0.5" />
-            <div className="space-y-1 text-muted">
-              <p className="text-crema font-semibold">Entorno AWS Amplify aún sin conectar</p>
-              <p>
-                Ejecuta <code>npx ampx sandbox</code> para generar <code>amplify_outputs.json</code>{' '}
-                y reinicia <code>npm run dev</code>.
-              </p>
-            </div>
+        {/* Alertas */}
+        {errorMsg && (
+          <div className="rounded-2xl p-3.5 bg-rose-500/10 border border-rose-500/40 text-xs text-rose-300 [[data-theme=light]_&]:text-rose-800 flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
         {infoMsg && (
-          <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5 text-xs text-emerald-400">
-            {infoMsg}
-          </div>
-        )}
-
-        {errorMsg && (
-          <div className="rounded-2xl border border-accent bg-accent-soft p-3.5 text-xs text-accent">
-            {errorMsg}
+          <div className="rounded-2xl p-3.5 bg-emerald-500/10 border border-emerald-500/35 text-xs text-emerald-300 [[data-theme=light]_&]:text-emerald-800 flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{infoMsg}</span>
           </div>
         )}
 
@@ -429,48 +456,41 @@ function AdminLoginContent() {
         {step === 'CREDENTIALS' && (
           <form onSubmit={handleCredentialsSubmit} className="space-y-4">
             <div className="space-y-1.5">
-              <label htmlFor="login-email" className="text-xs font-medium text-warm">
-                Correo electrónico autorizado
-              </label>
+              <label className="text-xs font-medium text-warm">Correo Institucional</label>
               <input
-                id="login-email"
                 type="email"
+                required
                 autoComplete="username"
-                className="admin-input"
-                placeholder="nombre@iglesiadiosprovera.org"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                required
+                placeholder="usuario@addiosproveera.org"
+                className="admin-input"
               />
             </div>
 
             <div className="space-y-1.5">
-              <label htmlFor="login-password" className="text-xs font-medium text-warm">
-                Contraseña
-              </label>
+              <label className="text-xs font-medium text-warm">Contraseña</label>
               <input
-                id="login-password"
                 type="password"
+                required
                 autoComplete="current-password"
-                className="admin-input"
-                placeholder="••••••••••••••••"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                required
+                placeholder="••••••••••••"
+                className="admin-input"
               />
             </div>
 
             <button
               type="submit"
-              disabled={busy || !amplifyConfigured}
-              className="w-full py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent disabled:opacity-45 transition inline-flex items-center justify-center gap-2 shadow-lg"
+              disabled={busy}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition disabled:opacity-50 inline-flex items-center justify-center gap-2"
             >
               <Lock className="w-4 h-4" />
-              {busy ? 'Verificando con Cognito SRP...' : 'Continuar'}
+              {busy ? 'Verificando SRP...' : 'Continuar'}
             </button>
 
-            <div className="pt-2 border-t border-linea flex items-center justify-between text-xs">
-              <span className="text-muted">¿Perdiste tu app autenticadora?</span>
+            <div className="pt-2 border-t border-linea flex flex-col gap-2 text-center">
               <button
                 type="button"
                 onClick={() => {
@@ -478,240 +498,289 @@ function AdminLoginContent() {
                   setInfoMsg(null);
                   setStep('RECOVERY_BACKUP_CODE');
                 }}
-                className="text-accent font-medium hover:underline"
+                className="text-xs text-muted hover:text-accent transition inline-flex items-center justify-center gap-1.5"
               >
-                Usar código de respaldo
+                <RotateCcw className="w-3.5 h-3.5" />
+                ¿Perdiste tu teléfono? Recuperar MFA con código de respaldo
               </button>
+              <p className="text-[11px] text-muted">
+                Acceso exclusivo para usuarios autorizados. No existe auto-registro público.
+              </p>
             </div>
           </form>
         )}
 
-        {/* PASO 2A: CAMBIO OBLIGATORIO DE CONTRASEÑA TEMPORAL */}
+        {/* PASO 2: CAMBIO DE CONTRASEÑA TEMPORAL */}
         {step === 'NEW_PASSWORD' && (
           <form onSubmit={handleNewPasswordSubmit} className="space-y-4">
             {missingNameAttr && (
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-warm">Nombre completo</label>
+                <label className="text-xs font-medium text-warm">Nombre Completo</label>
                 <input
                   type="text"
-                  autoComplete="name"
-                  className="admin-input"
-                  placeholder="Ej. Soporte Institucional"
+                  required
                   value={fullNameInput}
                   onChange={(e) => setFullNameInput(e.target.value)}
-                  required
+                  placeholder="Tu nombre y apellido"
+                  className="admin-input"
                 />
               </div>
             )}
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-warm">Nueva contraseña personal</label>
+              <label className="text-xs font-medium text-warm">Nueva Contraseña</label>
               <input
                 type="password"
+                required
                 autoComplete="new-password"
-                className="admin-input"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                required
-              />
-            </div>
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-warm">Confirmar nueva contraseña</label>
-              <input
-                type="password"
-                autoComplete="new-password"
+                placeholder="Mínimo 12 caracteres"
                 className="admin-input"
-                value={confirmNewPassword}
-                onChange={(e) => setConfirmNewPassword(e.target.value)}
-                required
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-warm">Confirmar Nueva Contraseña</label>
+              <input
+                type="password"
+                required
+                autoComplete="new-password"
+                value={confirmNewPassword}
+                onChange={(e) => setConfirmNewPassword(e.target.value)}
+                placeholder="Repite la nueva contraseña"
+                className="admin-input"
+              />
+            </div>
+
+            <div className="rounded-2xl p-3.5 bg-charcoal border border-linea grid grid-cols-2 gap-1.5 text-[11px]">
               {[
-                ['Mínimo 12 caracteres', pwdPolicy.length],
-                ['Una mayúscula', pwdPolicy.upper],
-                ['Una minúscula', pwdPolicy.lower],
-                ['Un número', pwdPolicy.number],
-                ['Un símbolo (!@#$)', pwdPolicy.symbol],
-                ['Ambas coinciden', newPassword.length > 0 && newPassword === confirmNewPassword],
-              ].map(([text, ok]) => (
-                <span key={String(text)} className={ok ? 'text-emerald-500' : 'text-muted'}>
-                  {ok ? '✓' : '○'} {text}
+                ['12+ caracteres', pwdPolicy.length],
+                ['Mayúscula (A-Z)', pwdPolicy.upper],
+                ['Minúscula (a-z)', pwdPolicy.lower],
+                ['Número (0-9)', pwdPolicy.number],
+                ['Símbolo (!@#$)', pwdPolicy.symbol],
+              ].map(([label, ok]) => (
+                <span
+                  key={String(label)}
+                  className={
+                    ok
+                      ? 'text-emerald-400 [[data-theme=light]_&]:text-emerald-700'
+                      : 'text-muted'
+                  }
+                >
+                  {ok ? '✓' : '•'} {label}
                 </span>
               ))}
             </div>
 
             <button
               type="submit"
-              disabled={!newPwdValid || busy}
-              className="w-full py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent disabled:opacity-45 transition"
+              disabled={busy}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition disabled:opacity-50"
             >
-              {busy ? 'Guardando datos...' : 'Establecer contraseña y continuar'}
-            </button>
-          </form>
-        )}
-
-        {/* PASO 2B: CONFIGURACIÓN OBLIGATORIA DE MFA TOTP (QR LOCAL ESTÁNDAR) */}
-        {step === 'TOTP_SETUP' && (
-          <form onSubmit={(e) => void handleTotpSubmit(e, true)} className="space-y-4">
-            <div className="flex flex-col items-center gap-3 rounded-2xl bg-charcoal border border-linea p-4">
-              {totpQrUrl && (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={totpQrUrl}
-                  alt="Código QR MFA TOTP"
-                  className="w-52 h-52 rounded-xl bg-white p-2 border border-linea"
-                />
-              )}
-              <div className="w-full text-center space-y-2">
-                <p className="text-xs text-muted">
-                  Escanea con Google Authenticator, Authy o Microsoft Authenticator. Si tu cámara
-                  no lo lee, agrega una cuenta manualmente («Clave de configuración» / basada en tiempo):
-                </p>
-                <div className="flex items-center gap-2">
-                  <code className="flex-1 text-xs p-2 rounded-lg bg-obsidian border border-linea text-oroclaro break-all select-all">
-                    {totpSecret}
-                  </code>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(totpSecret);
-                      setCopiedSecret(true);
-                    }}
-                    className="px-3 py-2 rounded-lg border border-linea bg-obsidian text-xs text-warm hover:border-accent shrink-0 inline-flex items-center gap-1"
-                  >
-                    <Copy className="w-3.5 h-3.5" />
-                    {copiedSecret ? 'Copiada' : 'Copiar'}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-warm">
-                Ingresa el código de 6 dígitos generado por tu app
-              </label>
-              <input
-                type="text"
-                inputMode="numeric"
-                autoComplete="one-time-code"
-                maxLength={6}
-                className="admin-input text-center text-lg tracking-[0.35em] font-mono"
-                placeholder="000000"
-                value={totpCode}
-                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-                required
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={totpCode.length !== 6 || busy}
-              className="w-full py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent disabled:opacity-45 transition inline-flex items-center justify-center gap-2"
-            >
-              <Smartphone className="w-4 h-4" />
-              {busy ? 'Activando MFA TOTP...' : 'Verificar y activar doble factor'}
+              {busy ? 'Actualizando...' : 'Definir Contraseña y Continuar'}
             </button>
 
             <button
               type="button"
-              onClick={() => void resetLoginFlow()}
-              className="w-full text-center text-xs text-muted hover:text-crema inline-flex items-center justify-center gap-1.5 pt-1"
+              onClick={resetToCredentials}
+              className="w-full py-2 text-xs text-muted hover:text-crema inline-flex items-center justify-center gap-1.5"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reiniciar intento (generar nuevo QR)
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Volver al inicio de sesión
             </button>
           </form>
         )}
 
-        {/* PASO 2C: VERIFICACIÓN TOTP HABITUAL */}
-        {step === 'TOTP_VERIFY' && (
-          <form onSubmit={(e) => void handleTotpSubmit(e, false)} className="space-y-4">
+        {/* PASO 3: ENROLAMIENTO TOTP CON QR LOCAL */}
+        {step === 'TOTP_SETUP' && (
+          <form onSubmit={(e) => void handleTotpSubmit(e, true)} className="space-y-4">
+            {totpQrUrl && (
+              <div className="flex flex-col items-center gap-3 p-4 rounded-2xl bg-charcoal border border-linea">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={totpQrUrl}
+                  alt="Código QR para app autenticadora TOTP"
+                  className="w-52 h-52 rounded-xl bg-white p-2"
+                />
+                <div className="text-center space-y-1.5">
+                  <p className="text-[11px] text-muted">
+                    ¿No puedes escanear? Ingresa esta clave manual en tu autenticador:
+                  </p>
+                  <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-obsidian border border-linea">
+                    <code className="text-xs font-mono text-oroclaro break-all">{totpSecret}</code>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await navigator.clipboard.writeText(totpSecret);
+                        setCopiedSecret(true);
+                        window.setTimeout(() => setCopiedSecret(false), 2000);
+                      }}
+                      className="text-muted hover:text-crema"
+                      title="Copiar clave secreta"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  {copiedSecret && (
+                    <p className="text-[10px] text-emerald-400 [[data-theme=light]_&]:text-emerald-700">
+                      Clave secreta copiada.
+                    </p>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Mejora UX Módulo 2: Consejo de sincronización automática de hora */}
+            <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-start gap-2.5 text-[11px] text-muted">
+              <Clock className="w-4 h-4 text-oroclaro shrink-0 mt-0.5" />
+              <p>
+                <strong className="text-warm">Consejo TOTP:</strong> Asegúrate de tener activada la
+                opción <em>«Fecha y hora automáticas»</em> en tu teléfono. Un desfase mayor a 30
+                segundos hará que el código sea rechazado.
+              </p>
+            </div>
+
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-warm">
-                Código de 6 dígitos (App Autenticadora)
-              </label>
+              <label className="text-xs font-medium text-warm">Código de 6 dígitos</label>
               <input
                 type="text"
                 inputMode="numeric"
-                autoComplete="one-time-code"
+                required
                 maxLength={6}
-                autoFocus
-                className="admin-input text-center text-xl tracking-[0.35em] font-mono"
-                placeholder="000000"
                 value={totpCode}
                 onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
-                required
+                placeholder="000000"
+                className="admin-input text-center font-mono text-lg tracking-[0.35em]"
               />
             </div>
 
             <button
               type="submit"
-              disabled={totpCode.length !== 6 || busy}
-              className="w-full py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent disabled:opacity-45 transition"
+              disabled={busy}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition disabled:opacity-50"
+            >
+              {busy ? 'Activando MFA...' : 'Verificar y Activar MFA'}
+            </button>
+
+            <button
+              type="button"
+              onClick={resetToCredentials}
+              className="w-full py-2 text-xs text-muted hover:text-crema inline-flex items-center justify-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Cancelar y volver
+            </button>
+          </form>
+        )}
+
+        {/* PASO 4: VERIFICACIÓN TOTP HABITUAL */}
+        {step === 'TOTP_VERIFY' && (
+          <form onSubmit={(e) => void handleTotpSubmit(e, false)} className="space-y-4">
+            <div className="space-y-1.5">
+              <label className="text-xs font-medium text-warm">Código TOTP de 6 dígitos</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                autoFocus
+                required
+                maxLength={6}
+                value={totpCode}
+                onChange={(e) => setTotpCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="000000"
+                className="admin-input text-center font-mono text-xl tracking-[0.35em]"
+              />
+            </div>
+
+            {/* Mejora UX Módulo 2: Consejo de sincronización automática de hora */}
+            <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-start gap-2.5 text-[11px] text-muted">
+              <Clock className="w-4 h-4 text-oroclaro shrink-0 mt-0.5" />
+              <p>
+                ¿Tu código aparece inválido? Verifica que tu celular tenga activada la{' '}
+                <strong className="text-warm">hora automática de red</strong> y espera al siguiente
+                ciclo de 30 segundos.
+              </p>
+            </div>
+
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition disabled:opacity-50"
             >
               {busy ? 'Validando código...' : 'Ingresar al Panel'}
             </button>
 
-            <div className="flex items-center justify-between text-xs pt-2 border-t border-linea">
-              <button
-                type="button"
-                onClick={() => setStep('CREDENTIALS')}
-                className="text-muted hover:text-crema inline-flex items-center gap-1"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                Volver
-              </button>
+            <div className="pt-2 border-t border-linea space-y-2 text-center">
               <button
                 type="button"
                 onClick={() => {
                   setErrorMsg(null);
+                  setInfoMsg(null);
                   setStep('RECOVERY_BACKUP_CODE');
                 }}
-                className="text-accent font-medium hover:underline"
+                className="text-xs text-muted hover:text-accent transition"
               >
-                Usar código de respaldo
+                Usar un código de respaldo de un solo uso
+              </button>
+              <p className="text-[11px] text-muted">
+                ¿Sin acceso al autenticador ni a códigos de respaldo? Solicita un{' '}
+                <strong className="text-warm">Reseteo MFA asistido</strong> a un administrador o
+                escribe a{' '}
+                <a href="mailto:soporte@addiosproveera.org" className="text-accent underline">
+                  soporte@addiosproveera.org
+                </a>
+                .
+              </p>
+              <button
+                type="button"
+                onClick={resetToCredentials}
+                className="w-full pt-1 text-xs text-muted hover:text-crema inline-flex items-center justify-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Cambiar de cuenta
               </button>
             </div>
           </form>
         )}
 
-        {/* PASO 2D: MOSTRAR LOS 8 CÓDIGOS DE RESPALDO INICIALES UNA SOLA VEZ */}
+        {/* PASO 5: MOSTRAR 8 CÓDIGOS DE RESPALDO UNA SOLA VEZ */}
         {step === 'BACKUP_SHOW_ONCE' && (
           <div className="space-y-4">
-            <div className="flex items-center gap-2 text-emerald-400 text-xs font-semibold">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              ¡MFA TOTP activado! Guarda estos 8 códigos de respaldo de un solo uso ahora.
+            <div className="rounded-2xl p-4 bg-amber-500/10 border border-amber-500/40 text-xs text-warm space-y-1">
+              <p className="font-semibold text-amber-300 [[data-theme=light]_&]:text-amber-800">
+                Guarda estos 8 códigos ahora — solo se muestran una vez
+              </p>
+              <p>
+                Cada código es de un solo uso y te permitirá recuperar tu cuenta si pierdes o cambias
+                tu teléfono celular.
+              </p>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               {initialBackupCodes.map((code) => (
                 <div
                   key={code}
-                  className="rounded-xl bg-obsidian border border-linea py-2 px-3 text-center font-mono text-sm font-semibold text-crema tracking-wider select-all"
+                  className="rounded-xl py-2 px-3 bg-charcoal border border-linea text-center font-mono text-sm font-semibold text-crema tracking-wider"
                 >
                   {code}
                 </div>
               ))}
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(initialBackupCodes.join('\n'));
-                  setCopiedCodes(true);
-                }}
-                className="flex-1 py-2.5 rounded-full border border-linea bg-charcoal text-xs font-medium text-warm hover:border-accent inline-flex items-center justify-center gap-1.5"
+                onClick={() => void copyBackupCodes()}
+                className="py-2.5 rounded-full border border-linea bg-charcoal text-xs font-medium text-warm hover:border-accent transition inline-flex items-center justify-center gap-1.5"
               >
                 <Copy className="w-3.5 h-3.5" />
                 {copiedCodes ? 'Copiados' : 'Copiar'}
               </button>
               <button
                 type="button"
-                onClick={downloadInitialCodes}
-                className="flex-1 py-2.5 rounded-full border border-accent bg-accent-soft text-xs font-semibold text-accent inline-flex items-center justify-center gap-1.5"
+                onClick={downloadBackupCodes}
+                className="py-2.5 rounded-full border border-linea bg-charcoal text-xs font-medium text-warm hover:border-accent transition inline-flex items-center justify-center gap-1.5"
               >
                 <Download className="w-3.5 h-3.5" />
                 Descargar .txt
@@ -720,70 +789,79 @@ function AdminLoginContent() {
 
             <button
               type="button"
-              onClick={() => {
-                holdForBackupCodesRef.current = false;
-                router.replace(safeNext);
-                router.refresh();
-              }}
-              className="w-full py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent transition"
+              onClick={continueAfterBackupCodes}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition"
             >
-              Ya guardé mis códigos — Entrar al Panel
+              Ya guardé mis códigos — Ir al Panel
             </button>
           </div>
         )}
 
-        {/* PASO 3: RECUPERACIÓN MFA CON CÓDIGO DE RESPALDO DE UN SOLO USO */}
+        {/* PASO 6: RECUPERACIÓN MFA CON CÓDIGO DE RESPALDO */}
         {step === 'RECOVERY_BACKUP_CODE' && (
-          <form onSubmit={handleRecoverySubmit} className="space-y-4">
+          <form onSubmit={handleBackupRecoverySubmit} className="space-y-4">
             <p className="text-xs text-muted leading-relaxed">
-              Ingresa tu correo institucional y uno de tus <strong>8 códigos de respaldo</strong>.
-              El código se quemará de inmediato, se cerrarán tus sesiones activas y podrás vincular
-              un nuevo autenticador TOTP.
+              Ingresa tu correo y uno de tus 8 códigos de respaldo (formato{' '}
+              <code className="text-warm">XXXX-XXXX</code>). Al validarlo se quemará ese código, se
+              cerrarán tus sesiones activas y podrás vincular un nuevo código QR.
             </p>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-warm">Correo electrónico</label>
+              <label className="text-xs font-medium text-warm">Correo Institucional</label>
               <input
                 type="email"
-                className="admin-input"
-                placeholder="nombre@iglesiadiosprovera.org"
+                required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                required
+                placeholder="usuario@addiosproveera.org"
+                className="admin-input"
               />
             </div>
 
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-warm">
-                Código de respaldo (8 caracteres)
+                Código de Respaldo (8 caracteres)
               </label>
               <input
                 type="text"
-                className="admin-input text-center font-mono tracking-[0.2em] uppercase"
-                placeholder="XXXX-XXXX"
-                maxLength={12}
+                required
                 value={backupCodeInput}
                 onChange={(e) => setBackupCodeInput(e.target.value.toUpperCase())}
-                required
+                placeholder="ABCD-2345"
+                className="admin-input font-mono text-center tracking-widest uppercase"
               />
             </div>
 
             <button
               type="submit"
-              disabled={busy || !amplifyConfigured}
-              className="w-full py-3 rounded-full bg-accent text-white font-semibold text-sm hover-bg-accent disabled:opacity-45 transition inline-flex items-center justify-center gap-2"
+              disabled={busy}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition disabled:opacity-50"
             >
-              <KeyRound className="w-4 h-4" />
-              {busy ? 'Validando código de respaldo...' : 'Restablecer autenticador TOTP'}
+              {busy ? 'Validando código...' : 'Restablecer Autenticador MFA'}
             </button>
+
+            {/* Mejora UX Módulo 2: Aviso de soporte institucional si perdió todos sus códigos */}
+            <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-start gap-2.5 text-[11px] text-muted">
+              <HelpCircle className="w-4 h-4 text-accent shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-semibold text-warm">
+                  ¿Perdiste también tus 8 códigos de respaldo?
+                </p>
+                <p>
+                  Comunícate con un Administrador Institucional (ADM) o escribe a{' '}
+                  <a href="mailto:soporte@addiosproveera.org" className="text-accent underline">
+                    soporte@addiosproveera.org
+                  </a>{' '}
+                  para solicitar un <strong>Restablecimiento MFA Asistido</strong> previa
+                  verificación de identidad.
+                </p>
+              </div>
+            </div>
 
             <button
               type="button"
-              onClick={() => {
-                setErrorMsg(null);
-                setStep('CREDENTIALS');
-              }}
-              className="w-full text-center text-xs text-muted hover:text-crema inline-flex items-center justify-center gap-1"
+              onClick={resetToCredentials}
+              className="w-full py-2 text-xs text-muted hover:text-crema inline-flex items-center justify-center gap-1.5"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Volver al inicio de sesión
@@ -799,7 +877,7 @@ export default function AdminLoginPage() {
   return (
     <Suspense
       fallback={
-        <div className="max-w-lg mx-auto px-4 py-20 text-center text-sm text-muted">
+        <div className="max-w-lg mx-auto px-4 py-16 text-center text-sm text-muted">
           Cargando acceso seguro...
         </div>
       }

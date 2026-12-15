@@ -1,5 +1,47 @@
 export type BaseRole = 'SA' | 'ADM' | 'LIDER' | 'OP' | 'AUD' | 'MIEM';
 
+export const BASE_ROLE_META: Record<
+  BaseRole,
+  { label: string; shortLabel: string; description: string; requiresDepartment: boolean }
+> = {
+  SA: {
+    label: 'Super Administrador',
+    shortLabel: 'SA',
+    description: 'Seguridad, sistema, recuperación MFA, auditoría y gestión de administradores.',
+    requiresDepartment: false,
+  },
+  ADM: {
+    label: 'Administrador Institucional',
+    shortLabel: 'ADM',
+    description: 'Pastor / Cuerpo Oficial: CMS, ministerios, proyectos, cierres globales y gestión de usuarios operativos.',
+    requiresDepartment: false,
+  },
+  LIDER: {
+    label: 'Líder de Ministerio',
+    shortLabel: 'LIDER',
+    description: 'Valida/publica finanzas de su departamento, crea informes de actividades y noticias.',
+    requiresDepartment: true,
+  },
+  OP: {
+    label: 'Operativo Departamental',
+    shortLabel: 'OP',
+    description: 'Opera dentro de su departamento según capacidades transversales asignadas.',
+    requiresDepartment: true,
+  },
+  AUD: {
+    label: 'Auditor (Solo Lectura)',
+    shortLabel: 'AUD',
+    description: 'Supervisión de solo lectura sobre perfiles, libros financieros y bitácora de seguridad.',
+    requiresDepartment: false,
+  },
+  MIEM: {
+    label: 'Miembro Autorizado',
+    shortLabel: 'MIEM',
+    description: 'Lectura de informes publicados; sin acceso a borradores ni libros internos.',
+    requiresDepartment: false,
+  },
+};
+
 export interface UserSecurityContext {
   userId: string;
   email: string;
@@ -18,6 +60,8 @@ export interface UserSecurityContext {
 
 export interface RolePermissions {
   canAccessUsersModule: boolean;
+  canViewAuditLog: boolean;
+  canResetUserMfa: boolean;
   canManageCMS: boolean;
   canManageMinistries: boolean;
   canManageProjects: boolean;
@@ -34,6 +78,24 @@ export interface RolePermissions {
   sessionTimeoutMinutes: number;
 }
 
+export function canManageTargetRole(actorRole: BaseRole, targetRole: BaseRole): boolean {
+  if (actorRole === 'SA') return true;
+  if (actorRole === 'ADM') {
+    return targetRole !== 'SA' && targetRole !== 'ADM';
+  }
+  return false;
+}
+
+export function getAssignableRoles(actorRole: BaseRole): BaseRole[] {
+  if (actorRole === 'SA') {
+    return ['SA', 'ADM', 'LIDER', 'OP', 'AUD', 'MIEM'];
+  }
+  if (actorRole === 'ADM') {
+    return ['LIDER', 'OP', 'AUD', 'MIEM'];
+  }
+  return [];
+}
+
 export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
   const isReadOnlyLock = Boolean(ctx.isDiagnosticViewOnly);
   const deptWritable = !isReadOnlyLock && !ctx.departmentArchived;
@@ -46,6 +108,8 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
 
   return {
     canAccessUsersModule: isSA || isADM,
+    canViewAuditLog: isSA || isADM || isAUD,
+    canResetUserMfa: !isReadOnlyLock && (isSA || isADM),
     canManageCMS: !isReadOnlyLock && (isSA || isADM),
     canManageMinistries: !isReadOnlyLock && (isSA || isADM),
     canManageProjects: !isReadOnlyLock && (isSA || isADM),
