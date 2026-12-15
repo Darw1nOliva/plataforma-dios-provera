@@ -1,7 +1,7 @@
 'use client';
 
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useSearchParams } from 'next/navigation';
 import QRCode from 'qrcode';
 import {
   ShieldCheck,
@@ -16,6 +16,7 @@ import {
   RotateCcw,
   Clock,
   HelpCircle,
+  LogOut,
 } from 'lucide-react';
 import {
   confirmSignIn,
@@ -34,6 +35,10 @@ type LoginStep =
   | 'TOTP_VERIFY'
   | 'BACKUP_SHOW_ONCE'
   | 'RECOVERY_BACKUP_CODE';
+
+const REDIRECT_GUARD_KEY = 'idp_admin_redirect_guard';
+const REDIRECT_GUARD_WINDOW_MS = 12_000;
+const MAX_AUTO_REDIRECTS = 2;
 
 function checkPasswordPolicy(pwd: string) {
   return {
@@ -56,13 +61,75 @@ function buildStandardTotpUri(secret: string, accountEmail: string): string {
   return `otpauth://totp/${issuer}:${account}?secret=${cleanSecret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
 }
 
-function AdminLoginContent() {
-  const router = useRouter();
-  const searchParams = useSearchParams();
-  const nextPath = searchParams.get('next') || '/admin';
-  const safeNext = nextPath.startsWith('/admin') ? nextPath : '/admin';
+function hasCognitoBrowserCookie(): boolean {
+  if (typeof document === 'undefined') return false;
+  const raw = document.cookie || '';
+  return (
+    raw.includes('CognitoIdentityServiceProvider.') &&
+    (raw.includes('.idToken=') || raw.includes('.refreshToken='))
+  );
+}
 
-  const { amplifyConfigured, session, refreshSession } = useAuth();
+function canAttemptAutoRedirect(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(REDIRECT_GUARD_KEY);
+    const now = Date.now();
+    if (!raw) {
+      window.sessionStorage.setItem(
+        REDIRECT_GUARD_KEY,
+        JSON.stringify({ count: 1, startedAt: now })
+      );
+      return true;
+    }
+    const parsed = JSON.parse(raw) as { count?: number; startedAt?: number };
+    const startedAt = Number(parsed.startedAt ?? 0);
+    const count = Number(parsed.count ?? 0);
+
+    if (now - startedAt > REDIRECT_GUARD_WINDOW_MS) {
+      window.sessionStorage.setItem(
+        REDIRECT_GUARD_KEY,
+        JSON.stringify({ count: 1, startedAt: now })
+      );
+      return true;
+    }
+
+    if (count >= MAX_AUTO_REDIRECTS) {
+      return false;
+    }
+
+    window.sessionStorage.setItem(
+      REDIRECT_GUARD_KEY,
+      JSON.stringify({ count: count + 1, startedAt })
+    );
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function clearAutoRedirectGuard() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(REDIRECT_GUARD_KEY);
+  } catch {
+    // Ignorar en entornos sin sessionStorage
+  }
+}
+
+function sanitizeNextPath(raw: string | null): string {
+  if (!raw) return '/admin';
+  if (!raw.startsWith('/admin')) return '/admin';
+  if (raw.startsWith('/admin/login')) return '/admin';
+  return raw;
+}
+
+function AdminLoginContent() {
+  const searchParams = useSearchParams();
+  const safeNext = sanitizeNextPath(searchParams.get('next'));
+  const redirectReason = searchParams.get('reason');
+
+  const { amplifyConfigured, loading, session, refreshSession, logout } = useAuth();
 
   const [step, setStep] = useState<LoginStep>('CREDENTIALS');
   const [email, setEmail] = useState('');
@@ -81,15 +148,45 @@ function AdminLoginContent() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [copiedCodes, setCopiedCodes] = useState(false);
+  const [cookieDesyncDetected, setCookieDesyncDetected] = useState(false);
 
   // Evita que useEffect redirija al panel mientras se emiten/muestran los 8 códigos iniciales
   const holdForBackupCodesRef = useRef(false);
+  const syncAttemptedRef = useRef(false);
 
+  // Redirección inteligente con Loop-Breaker anti-bucle entre src/proxy.ts y /admin/login
   useEffect(() => {
-    if (session && step !== 'BACKUP_SHOW_ONCE' && !holdForBackupCodesRef.current) {
-      router.replace(safeNext);
+    if (loading || !session || step === 'BACKUP_SHOW_ONCE' || holdForBackupCodesRef.current) {
+      return;
     }
-  }, [session, step, router, safeNext]);
+    if (syncAttemptedRef.current) return;
+    syncAttemptedRef.current = true;
+
+    const verifyAndNavigate = async () => {
+      // Si el servidor (src/proxy.ts) acaba de rebotar por falta de cookie, forzamos 1 sola resincronización
+      if (redirectReason === 'session_required') {
+        const refreshed = await refreshSession(true);
+        if (!refreshed || !hasCognitoBrowserCookie()) {
+          setCookieDesyncDetected(true);
+          return;
+        }
+      }
+
+      if (!hasCognitoBrowserCookie()) {
+        setCookieDesyncDetected(true);
+        return;
+      }
+
+      if (!canAttemptAutoRedirect()) {
+        setCookieDesyncDetected(true);
+        return;
+      }
+
+      window.location.assign(safeNext);
+    };
+
+    void verifyAndNavigate();
+  }, [loading, session, step, redirectReason, refreshSession, safeNext]);
 
   const resetToCredentials = () => {
     setErrorMsg(null);
@@ -134,7 +231,7 @@ function AdminLoginContent() {
         if (codes.length > 0) {
           setInitialBackupCodes(codes);
           setStep('BACKUP_SHOW_ONCE');
-          await refreshSession();
+          await refreshSession(false);
           return;
         }
       } catch (backupErr) {
@@ -143,9 +240,10 @@ function AdminLoginContent() {
     }
 
     holdForBackupCodesRef.current = false;
-    await refreshSession();
-    router.replace(safeNext);
-    router.refresh();
+    clearAutoRedirectGuard();
+    await refreshSession(false);
+    // Navegación completa garantizando que las cookies recién emitidas viajen a src/proxy.ts
+    window.location.assign(safeNext);
   };
 
   const handleNextStep = async (
@@ -209,11 +307,12 @@ function AdminLoginContent() {
     setBusy(true);
     setErrorMsg(null);
     setInfoMsg(null);
+    setCookieDesyncDetected(false);
+    clearAutoRedirectGuard();
 
     const normalizedEmail = email.trim().toLowerCase();
 
     try {
-      // Limpia cualquier sesión residual previa antes de iniciar SRP
       try {
         await signOut();
       } catch {
@@ -320,7 +419,6 @@ function AdminLoginContent() {
     setBusy(true);
     try {
       const client = generateClient<Schema>();
-      // allow.guest() en Amplify Gen 2 usa el rol invitado de Cognito Identity Pool
       const { data, errors } = await client.mutations.recoverMfaWithBackupCode(
         {
           email: cleanEmail,
@@ -382,11 +480,57 @@ function AdminLoginContent() {
 
   const continueAfterBackupCodes = () => {
     holdForBackupCodesRef.current = false;
-    router.replace(safeNext);
-    router.refresh();
+    clearAutoRedirectGuard();
+    window.location.assign(safeNext);
   };
 
   const pwdPolicy = checkPasswordPolicy(newPassword);
+
+  // Vista de recuperación limpia cuando el Loop-Breaker detecta cookies desincronizadas
+  if (cookieDesyncDetected && session && step === 'CREDENTIALS') {
+    return (
+      <section className="max-w-lg mx-auto px-4 sm:px-6 py-12">
+        <div className="editorial-card-static rounded-3xl p-6 sm:p-8 space-y-5">
+          <div className="text-center space-y-2">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-400 [[data-theme=light]_&]:text-amber-700 border border-amber-500/40 mx-auto flex items-center justify-center">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <p className="eyebrow">Protección Anti-Bucle · Seguridad de Sesión</p>
+            <h1 className="editorial-title text-3xl">
+              Sincronizar <em>Sesión Segura</em>
+            </h1>
+          </div>
+
+          <p className="text-xs sm:text-sm text-warm leading-relaxed text-center">
+            Detectamos una sesión previa de <strong className="text-crema">{session.email}</strong>,
+            pero el servidor no recibió cookies vigentes para abrir el Panel Administrativo. Para
+            evitar redirecciones repetitivas, detuvimos el acceso automáticamente.
+          </p>
+
+          <div className="flex flex-col gap-3">
+            <button
+              type="button"
+              onClick={() => void logout(false)}
+              className="w-full py-3 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition inline-flex items-center justify-center gap-2"
+            >
+              <LogOut className="w-4 h-4" />
+              Limpiar sesión y volver a iniciar sesión
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                clearAutoRedirectGuard();
+                window.location.assign(safeNext);
+              }}
+              className="w-full py-2.5 rounded-full border border-linea bg-charcoal text-xs sm:text-sm font-medium text-warm hover:border-accent transition"
+            >
+              Reintentar entrada al Panel Administrativo
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   return (
     <section className="max-w-lg mx-auto px-4 sm:px-6 py-10 sm:py-14">
@@ -632,7 +776,6 @@ function AdminLoginContent() {
               </div>
             )}
 
-            {/* Mejora UX Módulo 2: Consejo de sincronización automática de hora */}
             <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-start gap-2.5 text-[11px] text-muted">
               <Clock className="w-4 h-4 text-oroclaro shrink-0 mt-0.5" />
               <p>
@@ -693,7 +836,6 @@ function AdminLoginContent() {
               />
             </div>
 
-            {/* Mejora UX Módulo 2: Consejo de sincronización automática de hora */}
             <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-start gap-2.5 text-[11px] text-muted">
               <Clock className="w-4 h-4 text-oroclaro shrink-0 mt-0.5" />
               <p>
@@ -840,7 +982,6 @@ function AdminLoginContent() {
               {busy ? 'Validando código...' : 'Restablecer Autenticador MFA'}
             </button>
 
-            {/* Mejora UX Módulo 2: Aviso de soporte institucional si perdió todos sus códigos */}
             <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-start gap-2.5 text-[11px] text-muted">
               <HelpCircle className="w-4 h-4 text-accent shrink-0 mt-0.5" />
               <div className="space-y-1">

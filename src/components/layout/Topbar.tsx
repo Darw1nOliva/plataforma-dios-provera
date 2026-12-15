@@ -26,6 +26,7 @@ export function Topbar() {
           </Link>
           <Link
             href="/admin"
+            prefetch={false}
             className={`px-3 sm:px-3.5 py-1 rounded-full font-medium transition text-xs sm:text-sm inline-flex items-center gap-1.5 ${
               isAdmin ? 'bg-accent text-white' : 'text-muted hover:text-heading'
             }`}

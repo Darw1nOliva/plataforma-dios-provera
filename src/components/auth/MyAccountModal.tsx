@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import QRCode from 'qrcode';
 import {
   X,
@@ -47,6 +47,14 @@ function validatePasswordPolicy(pwd: string) {
   };
 }
 
+/** URI otpauth:// 100% estándar ASCII compatible con Google/Microsoft Authenticator, Authy y Apple Passwords */
+function buildStandardTotpUri(secret: string, accountEmail: string): string {
+  const issuer = 'IglesiaDiosProvera';
+  const cleanSecret = secret.replace(/\s+/g, '');
+  const account = encodeURIComponent(accountEmail.trim().toLowerCase() || 'usuario');
+  return `otpauth://totp/${issuer}:${account}?secret=${cleanSecret}&issuer=${issuer}&algorithm=SHA1&digits=6&period=30`;
+}
+
 export function MyAccountModal({ onClose }: { onClose: () => void }) {
   const { session, refreshSession, logout } = useAuth();
   const [tab, setTab] = useState<TabKey>('profile');
@@ -71,7 +79,22 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
   const [codesCopied, setCodesCopied] = useState(false);
   const [codesError, setCodesError] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
   if (!session) return null;
+
+  const activeCapabilities = [
+    { key: '✦ FIN (Finanzas Depto.)', active: session.capabilities.finance },
+    { key: '✦ ACT (Actividades)', active: session.capabilities.activities },
+    { key: '✦ MED (Medios)', active: session.capabilities.media },
+    { key: '✦ TES-G (Tesorería General)', active: session.capabilities.generalTreasury },
+  ].filter((cap) => cap.active);
 
   const pwdChecks = validatePasswordPolicy(newPassword);
   const pwdValid =
@@ -82,7 +105,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
     pwdChecks.symbol &&
     newPassword === confirmPassword;
 
-  const handleChangePassword = async (e: React.FormEvent) => {
+  const handleChangePassword = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!pwdValid) return;
     setPwdBusy(true);
@@ -114,7 +137,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
     setTotpFeedback(null);
     try {
       const setup = await setUpTOTP();
-      const uri = setup.getSetupUri('Iglesia Dios Proveerá', session.email).toString();
+      const uri = buildStandardTotpUri(setup.sharedSecret, session.email);
       const dataUrl = await QRCode.toDataURL(uri, {
         width: 220,
         margin: 2,
@@ -133,7 +156,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const handleVerifyTotpRotate = async (e: React.FormEvent) => {
+  const handleVerifyTotpRotate = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (totpCode.trim().length !== 6) return;
     setTotpBusy(true);
@@ -151,7 +174,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
       setTotpQrUrl(null);
       setTotpCode('');
       setTotpFeedback({ type: 'ok', text: 'Nuevo autenticador TOTP verificado y activado.' });
-      await refreshSession();
+      await refreshSession(false);
     } catch (err) {
       setTotpFeedback({
         type: 'err',
@@ -174,7 +197,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
         throw new Error(errors?.[0]?.message ?? 'No se pudieron generar los códigos.');
       }
       setGeneratedCodes(data.codes.filter((c): c is string => Boolean(c)));
-      await refreshSession();
+      await refreshSession(false);
     } catch (err) {
       setCodesError(
         err instanceof Error ? err.message : 'Error al generar los códigos de respaldo.'
@@ -187,7 +210,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
   const handleCopyCodes = async () => {
     if (!generatedCodes) return;
     const text = [
-      'IGLESIA DIOS PROVEERÁ — CÓDIGOS DE RESPALDO MFA (UN SOLO USO)',
+      'IGLESIA DIOS PROVEERA — CODIGOS DE RESPALDO MFA (UN SOLO USO)',
       `Cuenta: ${session.email}`,
       `Emitidos: ${formatHondurasDateTime(new Date())}`,
       '',
@@ -200,19 +223,21 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
   const handleDownloadCodes = () => {
     if (!generatedCodes) return;
     const text = [
-      'IGLESIA DIOS PROVEERÁ — CÓDIGOS DE RESPALDO MFA (UN SOLO USO)',
+      'IGLESIA DIOS PROVEERA — CODIGOS DE RESPALDO MFA (UN SOLO USO)',
       `Cuenta: ${session.email}`,
       `Emitidos (Honduras): ${formatHondurasDateTime(new Date())}`,
-      'IMPORTANTE: Guarda este archivo en un lugar seguro. Cada código funciona UNA sola vez.',
+      'IMPORTANTE: Guarda este archivo en un lugar seguro. Cada codigo funciona UNA sola vez.',
       '',
       ...generatedCodes.map((c, i) => `${i + 1}. ${c}`),
-    ].join('\n');
+    ].join('\r\n');
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
     link.download = `codigos-respaldo-idp-${session.baseRole.toLowerCase()}.txt`;
+    document.body.appendChild(link);
     link.click();
+    document.body.removeChild(link);
     URL.revokeObjectURL(url);
   };
 
@@ -263,6 +288,9 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
             >
               <Icon className="w-4 h-4" />
               {label}
+              {id === 'backup' && session.backupCodesRemaining === 0 && (
+                <span className="w-2 h-2 rounded-full bg-amber-400" title="Sin códigos generados" />
+              )}
             </button>
           ))}
         </div>
@@ -272,6 +300,28 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
           {/* TAB 1: PERFIL Y PERMISOS */}
           {tab === 'profile' && (
             <div className="space-y-5">
+              {session.backupCodesRemaining === 0 && (
+                <div className="rounded-2xl p-4 bg-amber-500/10 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs">
+                    <AlertTriangle className="w-4 h-4 text-amber-400 [[data-theme=light]_&]:text-amber-700 shrink-0 mt-0.5" />
+                    <p className="text-warm">
+                      <strong className="text-amber-300 [[data-theme=light]_&]:text-amber-800">
+                        Acción de seguridad recomendada:
+                      </strong>{' '}
+                      tienes <strong>0 / 8</strong> códigos de respaldo activos. Genera tus códigos
+                      ahora para evitar bloqueos si cambias de teléfono.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTab('backup')}
+                    className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition shrink-0"
+                  >
+                    Generar códigos
+                  </button>
+                </div>
+              )}
+
               <div className="rounded-2xl bg-charcoal border border-linea p-4 space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -302,36 +352,36 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
                   <p>
                     Último acceso:{' '}
                     <strong className="text-warm">
-                      {session.lastLoginAt ? formatHondurasDateTime(session.lastLoginAt) : 'Sesión actual'}
+                      {session.lastLoginAt
+                        ? formatHondurasDateTime(session.lastLoginAt)
+                        : 'Sesión actual'}
                     </strong>
                   </p>
                 </div>
               </div>
 
-              {/* Capacidades transversales */}
+              {/* Capacidades transversales (solo muestra las realmente asignadas) */}
               <div>
                 <p className="text-xs uppercase tracking-wider text-muted mb-2">
                   Capacidades Transversales Asignadas
                 </p>
-                <div className="flex flex-wrap gap-2">
-                  {[
-                    { key: '✦ FIN (Finanzas Depto.)', active: session.capabilities.finance },
-                    { key: '✦ ACT (Actividades)', active: session.capabilities.activities },
-                    { key: '✦ MED (Medios)', active: session.capabilities.media },
-                    { key: '✦ TES-G (Tesorería General)', active: session.capabilities.generalTreasury },
-                  ].map((cap) => (
-                    <span
-                      key={cap.key}
-                      className={`px-3 py-1 rounded-full text-xs border ${
-                        cap.active
-                          ? 'bg-accent-soft border-accent text-accent font-medium'
-                          : 'bg-charcoal border-linea text-muted opacity-60'
-                      }`}
-                    >
-                      {cap.key}
-                    </span>
-                  ))}
-                </div>
+                {activeCapabilities.length > 0 ? (
+                  <div className="flex flex-wrap gap-2">
+                    {activeCapabilities.map((cap) => (
+                      <span
+                        key={cap.key}
+                        className="px-3 py-1 rounded-full text-xs border bg-accent-soft border-accent text-accent font-medium"
+                      >
+                        {cap.key}
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-muted rounded-2xl bg-charcoal border border-linea px-3.5 py-2.5">
+                    Ninguna capacidad departamental transversal activa (tus permisos provienen
+                    únicamente de tu rol base <strong className="text-warm">{session.baseRole}</strong>).
+                  </p>
+                )}
               </div>
 
               {/* Preparado para Fase 2 WebAuthn */}
@@ -420,7 +470,11 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
                   ].map(([label, ok]) => (
                     <span
                       key={String(label)}
-                      className={ok ? 'text-emerald-500 font-medium' : 'text-muted'}
+                      className={
+                        ok
+                          ? 'text-emerald-400 [[data-theme=light]_&]:text-emerald-700 font-medium'
+                          : 'text-muted'
+                      }
                     >
                       {ok ? '✓' : '○'} {label}
                     </span>
@@ -431,7 +485,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
                   <p
                     className={`text-xs rounded-xl p-3 border ${
                       pwdFeedback.type === 'ok'
-                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 [[data-theme=light]_&]:text-emerald-800'
                         : 'border-accent bg-accent-soft text-accent'
                     }`}
                   >
@@ -483,7 +537,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
                       />
                       <div className="space-y-2 text-xs text-muted flex-1">
                         <p className="text-warm font-medium">
-                          1. Escanea este QR con Google Authenticator, Authy o 1Password.
+                          1. Escanea este QR con Google Authenticator, Microsoft Authenticator o Authy.
                         </p>
                         <p>O ingresa la clave manual:</p>
                         <code className="block p-2 rounded-lg bg-obsidian border border-linea text-oroclaro break-all select-all">
@@ -521,7 +575,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
                   <p
                     className={`text-xs rounded-xl p-3 border ${
                       totpFeedback.type === 'ok'
-                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400'
+                        ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400 [[data-theme=light]_&]:text-emerald-800'
                         : 'border-accent bg-accent-soft text-accent'
                     }`}
                   >
@@ -566,7 +620,7 @@ export function MyAccountModal({ onClose }: { onClose: () => void }) {
                 </button>
               ) : (
                 <div className="rounded-2xl border border-accent bg-accent-soft/40 p-5 space-y-4">
-                  <div className="flex items-center gap-2 text-emerald-400 text-xs font-semibold">
+                  <div className="flex items-center gap-2 text-emerald-400 [[data-theme=light]_&]:text-emerald-800 text-xs font-semibold">
                     <CheckCircle2 className="w-4 h-4" />
                     Guárdalos ahora: por seguridad, nunca volverán a mostrarse en texto plano.
                   </div>

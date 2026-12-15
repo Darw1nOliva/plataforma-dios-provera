@@ -9,7 +9,6 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { useRouter } from 'next/navigation';
 import { Amplify } from 'aws-amplify';
 import {
   fetchAuthSession,
@@ -17,6 +16,8 @@ import {
   getCurrentUser,
   signOut,
 } from 'aws-amplify/auth';
+import { cognitoUserPoolsTokenProvider } from 'aws-amplify/auth/cognito';
+import { CookieStorage, Hub } from 'aws-amplify/utils';
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
 import {
@@ -29,6 +30,7 @@ import type { AmplifyOutputsData } from '@/lib/amplify-server-outputs';
 import { MyAccountModal } from './MyAccountModal';
 
 let configuredOnce = false;
+let cookieStorageBound = false;
 
 export interface AuthenticatedSession {
   userId: string;
@@ -48,7 +50,7 @@ interface AuthContextValue {
   amplifyConfigured: boolean;
   loading: boolean;
   session: AuthenticatedSession | null;
-  refreshSession: () => Promise<void>;
+  refreshSession: (forceRefresh?: boolean) => Promise<boolean>;
   openAccountModal: () => void;
   closeAccountModal: () => void;
   logout: (global?: boolean) => Promise<void>;
@@ -59,7 +61,7 @@ const AuthContext = createContext<AuthContextValue>({
   amplifyConfigured: false,
   loading: true,
   session: null,
-  refreshSession: async () => {},
+  refreshSession: async () => false,
   openAccountModal: () => {},
   closeAccountModal: () => {},
   logout: async () => {},
@@ -68,6 +70,57 @@ const AuthContext = createContext<AuthContextValue>({
 
 const VALID_ROLES: BaseRole[] = ['SA', 'ADM', 'LIDER', 'OP', 'AUD', 'MIEM'];
 
+/** Defensa en profundidad cliente alineada con la Matriz v2.0 + SoD del servidor */
+function sanitizeClientCapabilities(
+  baseRole: BaseRole,
+  raw: UserSecurityContext['capabilities']
+): UserSecurityContext['capabilities'] {
+  if (baseRole === 'OP') {
+    return raw;
+  }
+  if (baseRole === 'LIDER') {
+    return {
+      finance: false,
+      activities: false,
+      media: raw.media,
+      generalTreasury: raw.generalTreasury,
+    };
+  }
+  return {
+    finance: false,
+    activities: false,
+    media: false,
+    generalTreasury: false,
+  };
+}
+
+function ensureAmplifyClientConfigured(outputs: AmplifyOutputsData) {
+  if (!outputs) return;
+
+  if (!configuredOnce) {
+    Amplify.configure(outputs as Parameters<typeof Amplify.configure>[0], {
+      ssr: true,
+    });
+    configuredOnce = true;
+  }
+
+  // En navegador, fijamos CookieStorage explícito con path '/' y secure obligatorio en HTTPS
+  if (typeof window !== 'undefined' && !cookieStorageBound) {
+    const isLocalHttpDev =
+      process.env.NODE_ENV === 'development' && window.location.protocol === 'http:';
+
+    cognitoUserPoolsTokenProvider.setKeyValueStorage(
+      new CookieStorage({
+        path: '/',
+        expires: 7,
+        sameSite: 'lax',
+        secure: !isLocalHttpDev,
+      })
+    );
+    cookieStorageBound = true;
+  }
+}
+
 export function AuthProvider({
   outputs,
   children,
@@ -75,15 +128,8 @@ export function AuthProvider({
   outputs: AmplifyOutputsData;
   children: ReactNode;
 }) {
-  const router = useRouter();
   const amplifyConfigured = Boolean(outputs);
-
-  if (outputs && !configuredOnce) {
-    Amplify.configure(outputs as Parameters<typeof Amplify.configure>[0], {
-      ssr: true,
-    });
-    configuredOnce = true;
-  }
+  ensureAmplifyClientConfigured(outputs);
 
   const [loading, setLoading] = useState(true);
   const [session, setSession] = useState<AuthenticatedSession | null>(null);
@@ -91,101 +137,158 @@ export function AuthProvider({
   const [inactivityWarningSeconds, setInactivityWarningSeconds] = useState<number | null>(null);
   const lastActivityRef = useRef<number>(Date.now());
 
-  const refreshSession = useCallback(async () => {
-    if (!amplifyConfigured) {
-      setSession(null);
-      setLoading(false);
-      return;
-    }
-
-    try {
-      const [currentUser, authSession, attributes] = await Promise.all([
-        getCurrentUser(),
-        fetchAuthSession(),
-        fetchUserAttributes(),
-      ]);
-
-      const idTokenPayload = authSession.tokens?.idToken?.payload;
-      const groups = (idTokenPayload?.['cognito:groups'] as string[] | undefined) ?? [];
-      const firstGroup = groups.find((g): g is BaseRole =>
-        VALID_ROLES.includes(g as BaseRole)
-      );
-      const fallbackRole: BaseRole = firstGroup ?? 'MIEM';
-
-      const userId = currentUser.userId;
-      const email = attributes.email ?? currentUser.signInDetails?.loginId ?? '';
-      let fullName = attributes.name ?? attributes.preferred_username ?? email;
-      let baseRole: BaseRole = fallbackRole;
-      let departmentId: string | null = null;
-      let capabilities: UserSecurityContext['capabilities'] = {
-        finance: false,
-        activities: false,
-        media: false,
-        generalTreasury: false,
-      };
-      let backupCodesRemaining = 0;
-      let mfaConfiguredAt: string | null = null;
-      let lastLoginAt: string | null = null;
-      let webauthnEnabled = false;
-
-      // Leer perfil ampliado desde DynamoDB (Zero-Trust)
-      try {
-        const client = generateClient<Schema>();
-        const { data: profile } = await client.models.UserProfile.get({ userId });
-        if (profile) {
-          fullName = profile.fullName || fullName;
-          if (profile.baseRole && VALID_ROLES.includes(profile.baseRole as BaseRole)) {
-            baseRole = profile.baseRole as BaseRole;
-          }
-          departmentId = profile.departmentId ?? null;
-          capabilities = {
-            finance: Boolean(profile.canFinance),
-            activities: Boolean(profile.canActivities),
-            media: Boolean(profile.canMedia),
-            generalTreasury: Boolean(profile.canGeneralTreasury),
-          };
-          backupCodesRemaining = (profile.backupCodesHashes ?? []).filter(Boolean).length;
-          mfaConfiguredAt = profile.mfaConfiguredAt ?? null;
-          lastLoginAt = profile.lastLoginAt ?? null;
-          webauthnEnabled = Boolean(profile.webauthnEnabled);
-        }
-      } catch {
-        // Si el perfil aún no se ha sembrado en UserProfile, usamos los grupos firmados del JWT Cognito
+  const refreshSession = useCallback(
+    async (forceRefresh = false): Promise<boolean> => {
+      if (!amplifyConfigured) {
+        setSession(null);
+        setLoading(false);
+        return false;
       }
 
-      const permissions = resolvePermissions({
-        userId,
-        email,
-        fullName,
-        baseRole,
-        departmentId,
-        capabilities,
-      });
+      try {
+        const currentUser = await getCurrentUser();
+        const authSession = await fetchAuthSession({ forceRefresh });
 
-      setSession({
-        userId,
-        email,
-        fullName,
-        baseRole,
-        departmentId,
-        capabilities,
-        permissions,
-        backupCodesRemaining,
-        mfaConfiguredAt,
-        lastLoginAt,
-        webauthnEnabled,
-      });
-      lastActivityRef.current = Date.now();
-    } catch {
-      setSession(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [amplifyConfigured]);
+        const idToken = authSession.tokens?.idToken;
+        if (!idToken) {
+          setSession(null);
+          return false;
+        }
+
+        const idTokenPayload = idToken.payload;
+
+        // Lectura tolerante a fallos transitorios de fetchUserAttributes
+        let attributes: Partial<Record<string, string>> = {};
+        try {
+          attributes = await fetchUserAttributes();
+        } catch {
+          attributes = {};
+        }
+
+        const groups = (idTokenPayload?.['cognito:groups'] as string[] | undefined) ?? [];
+        const firstGroup = groups.find((g): g is BaseRole =>
+          VALID_ROLES.includes(g as BaseRole)
+        );
+        const fallbackRole: BaseRole = firstGroup ?? 'MIEM';
+
+        const userId = currentUser.userId;
+        const email =
+          attributes.email ??
+          (typeof idTokenPayload?.email === 'string' ? idTokenPayload.email : '') ??
+          currentUser.signInDetails?.loginId ??
+          '';
+        let fullName =
+          attributes.name ??
+          (typeof idTokenPayload?.name === 'string' ? idTokenPayload.name : '') ??
+          attributes.preferred_username ??
+          email;
+        let baseRole: BaseRole = fallbackRole;
+        let departmentId: string | null = null;
+        let rawCapabilities: UserSecurityContext['capabilities'] = {
+          finance: false,
+          activities: false,
+          media: false,
+          generalTreasury: false,
+        };
+        let backupCodesRemaining = 0;
+        let mfaConfiguredAt: string | null = null;
+        let lastLoginAt: string | null = null;
+        let webauthnEnabled = false;
+
+        // Leer perfil ampliado desde DynamoDB (Zero-Trust)
+        try {
+          const client = generateClient<Schema>();
+          const { data: profile } = await client.models.UserProfile.get({ userId });
+          if (profile) {
+            fullName = profile.fullName || fullName;
+            // El grupo firmado del JWT Cognito siempre manda para seguridad; UserProfile complementa si no había grupo
+            if (
+              !firstGroup &&
+              profile.baseRole &&
+              VALID_ROLES.includes(profile.baseRole as BaseRole)
+            ) {
+              baseRole = profile.baseRole as BaseRole;
+            }
+            departmentId = profile.departmentId ?? null;
+            rawCapabilities = {
+              finance: Boolean(profile.canFinance),
+              activities: Boolean(profile.canActivities),
+              media: Boolean(profile.canMedia),
+              generalTreasury: Boolean(profile.canGeneralTreasury),
+            };
+            backupCodesRemaining = (profile.backupCodesHashes ?? []).filter(Boolean).length;
+            mfaConfiguredAt = profile.mfaConfiguredAt ?? null;
+            lastLoginAt = profile.lastLoginAt ?? null;
+            webauthnEnabled = Boolean(profile.webauthnEnabled);
+          }
+        } catch {
+          // Si el perfil aún no existe en UserProfile, operamos con los claims firmados del JWT Cognito
+        }
+
+        const capabilities = sanitizeClientCapabilities(baseRole, rawCapabilities);
+        const permissions = resolvePermissions({
+          userId,
+          email,
+          fullName,
+          baseRole,
+          departmentId,
+          capabilities,
+        });
+
+        setSession({
+          userId,
+          email,
+          fullName,
+          baseRole,
+          departmentId,
+          capabilities,
+          permissions,
+          backupCodesRemaining,
+          mfaConfiguredAt,
+          lastLoginAt,
+          webauthnEnabled,
+        });
+        lastActivityRef.current = Date.now();
+        return true;
+      } catch {
+        setSession(null);
+        return false;
+      } finally {
+        setLoading(false);
+      }
+    },
+    [amplifyConfigured]
+  );
 
   useEffect(() => {
-    void refreshSession();
+    void refreshSession(false);
   }, [refreshSession]);
+
+  // Sincronización automática con eventos del ciclo de vida de Cognito
+  useEffect(() => {
+    if (!amplifyConfigured) return;
+
+    const unsubscribe = Hub.listen('auth', ({ payload }) => {
+      switch (payload.event) {
+        case 'signedIn':
+        case 'tokenRefresh':
+          void refreshSession(false);
+          break;
+        case 'signedOut':
+        case 'tokenRefresh_failure':
+          setSession(null);
+          setAccountModalOpen(false);
+          setInactivityWarningSeconds(null);
+          break;
+        default:
+          break;
+      }
+    });
+
+    return () => {
+      unsubscribe();
+    };
+  }, [amplifyConfigured, refreshSession]);
 
   const logout = useCallback(
     async (global = false) => {
@@ -204,16 +307,25 @@ export function AuthProvider({
         try {
           await signOut({ global });
         } catch {
-          await signOut();
+          try {
+            await signOut();
+          } catch {
+            // Ignorar si la sesión ya estaba revocada
+          }
         }
       }
+
       setAccountModalOpen(false);
       setSession(null);
       setInactivityWarningSeconds(null);
-      router.push('/admin/login');
-      router.refresh();
+
+      // Navegación limpia para vaciar caché del Router de Next.js tras cerrar sesión
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem('idp_admin_redirect_guard');
+        window.location.assign('/admin/login');
+      }
     },
-    [amplifyConfigured, router, session]
+    [amplifyConfigured, session]
   );
 
   // Control estricto de inactividad (15 min SA/ADM, 30 min operativos)
