@@ -41,6 +41,21 @@ const STEP_UP_MAX_ATTEMPTS = 3;
 const FRESH_AUTH_STANDARD_SECONDS = 300; // 5 minutos para cambios de rol/estado
 const FRESH_AUTH_MFA_RESET_SECONDS = 120; // 2 minutos para reseteo MFA asistido
 
+/**
+ * Amplify Gen 2 (`a.handler.function`) envía `fieldName` en la raíz del evento,
+ * mientras que resolvers AppSync clásicos usan `event.info.fieldName`.
+ */
+type AmplifyDataFunctionEvent = Partial<AppSyncResolverEvent<Record<string, unknown>>> & {
+  fieldName?: string;
+  typeName?: string;
+  arguments?: Record<string, unknown>;
+  identity?: AppSyncIdentityCognito | Record<string, unknown> | null;
+};
+
+function resolveFieldName(event: AmplifyDataFunctionEvent): string {
+  return event?.fieldName ?? event?.info?.fieldName ?? '';
+}
+
 interface StepUpChallengeRecord {
   hash: string;
   action: string;
@@ -233,7 +248,7 @@ async function writeAuditLog(entry: {
 }
 
 async function resolveActor(
-  event: AppSyncResolverEvent<Record<string, unknown>>
+  event: AmplifyDataFunctionEvent
 ): Promise<ActorContext> {
   const identity = event.identity as AppSyncIdentityCognito | undefined;
   if (!identity || typeof identity.sub !== 'string') {
@@ -471,20 +486,32 @@ async function verifyStepUpAuth(params: {
       };
     }
 
-    // Quemado atómico del código Step-Up
-    await ddb.send(
-      new UpdateCommand({
-        TableName: USER_PROFILE_TABLE,
-        Key: { userId: actor.userId },
-        UpdateExpression: 'REMOVE #ch SET updatedAt = :now',
-        ConditionExpression: '#ch.#h = :expectedHash',
-        ExpressionAttributeNames: { '#ch': '_stepUpChallenge', '#h': 'hash' },
-        ExpressionAttributeValues: {
-          ':expectedHash': challenge.hash,
-          ':now': new Date().toISOString(),
-        },
-      })
-    );
+    // Quemado atómico del código Step-Up (previene reutilización concurrente)
+    try {
+      await ddb.send(
+        new UpdateCommand({
+          TableName: USER_PROFILE_TABLE,
+          Key: { userId: actor.userId },
+          UpdateExpression: 'REMOVE #ch SET updatedAt = :now',
+          ConditionExpression: '#ch.#h = :expectedHash',
+          ExpressionAttributeNames: { '#ch': '_stepUpChallenge', '#h': 'hash' },
+          ExpressionAttributeValues: {
+            ':expectedHash': challenge.hash,
+            ':now': new Date().toISOString(),
+          },
+        })
+      );
+    } catch (condErr) {
+      const errName = (condErr as { name?: string })?.name ?? '';
+      if (errName === 'ConditionalCheckFailedException') {
+        return {
+          ok: false,
+          method: 'STEP_UP_CODE',
+          errorMessage: 'Este código Step-Up ya fue utilizado. Solicita uno nuevo.',
+        };
+      }
+      throw condErr;
+    }
 
     return { ok: true, method: 'SRP+TOTP+STEP_UP_OTP' };
   }
@@ -503,10 +530,18 @@ async function verifyStepUpAuth(params: {
   };
 }
 
-export const handler = async (
-  event: AppSyncResolverEvent<Record<string, unknown>>
-) => {
-  const fieldName = event.info.fieldName;
+export const handler = async (event: AmplifyDataFunctionEvent) => {
+  const fieldName = resolveFieldName(event);
+
+  if (!fieldName) {
+    console.error('[USER_ADMIN_INVALID_EVENT]', JSON.stringify({ keys: Object.keys(event ?? {}) }));
+    throw new Error('Invocación inválida: no se recibió el identificador de operación GraphQL.');
+  }
+
+  if (!USER_POOL_ID || !USER_PROFILE_TABLE) {
+    throw new Error('Configuración incompleta en Lambda user-admin (USER_POOL_ID / USER_PROFILE_TABLE).');
+  }
+
   const actor = await resolveActor(event);
 
   // =========================================================================
@@ -1036,6 +1071,7 @@ export const handler = async (
       'createdAt = if_not_exists(createdAt, :now)',
       '#st = if_not_exists(#st, :active)',
       '#tn = if_not_exists(#tn, :tn)',
+      'webauthnEnabled = if_not_exists(webauthnEnabled, :falseVal)',
     ];
     const removeClauses: string[] = [];
     const exprValues: Record<string, unknown> = {
@@ -1049,6 +1085,7 @@ export const handler = async (
       ':now': now,
       ':active': target.enabled ? 'ACTIVE' : 'DISABLED',
       ':tn': 'UserProfile',
+      ':falseVal': false,
     };
 
     if (departmentId) {
@@ -1236,15 +1273,21 @@ export const handler = async (
       nextStatus = currentProfile.Item?.mfaConfiguredAt ? 'ACTIVE' : 'FIRST_LOGIN';
     }
 
+    const now = new Date().toISOString();
     await ddb.send(
       new UpdateCommand({
         TableName: USER_PROFILE_TABLE,
         Key: { userId: target.userId },
-        UpdateExpression: 'SET #st = :status, updatedAt = :now',
-        ExpressionAttributeNames: { '#st': 'status' },
+        UpdateExpression:
+          'SET #st = :status, updatedAt = :now, createdAt = if_not_exists(createdAt, :now), email = if_not_exists(email, :email), fullName = if_not_exists(fullName, :fullName), baseRole = if_not_exists(baseRole, :role), #tn = if_not_exists(#tn, :tn)',
+        ExpressionAttributeNames: { '#st': 'status', '#tn': '__typename' },
         ExpressionAttributeValues: {
           ':status': nextStatus,
-          ':now': new Date().toISOString(),
+          ':now': now,
+          ':email': target.email,
+          ':fullName': target.fullName,
+          ':role': target.baseRole,
+          ':tn': 'UserProfile',
         },
       })
     );
@@ -1388,14 +1431,22 @@ export const handler = async (
     );
 
     // 3. Invalidar códigos de respaldo previos y limpiar mfaConfiguredAt
+    const now = new Date().toISOString();
     await ddb.send(
       new UpdateCommand({
         TableName: USER_PROFILE_TABLE,
         Key: { userId: target.userId },
-        UpdateExpression: 'SET backupCodesHashes = :empty, updatedAt = :now REMOVE mfaConfiguredAt',
+        UpdateExpression:
+          'SET backupCodesHashes = :empty, updatedAt = :now, createdAt = if_not_exists(createdAt, :now), email = if_not_exists(email, :email), fullName = if_not_exists(fullName, :fullName), baseRole = if_not_exists(baseRole, :role), #st = if_not_exists(#st, :active), #tn = if_not_exists(#tn, :tn) REMOVE mfaConfiguredAt',
+        ExpressionAttributeNames: { '#st': 'status', '#tn': '__typename' },
         ExpressionAttributeValues: {
           ':empty': [],
-          ':now': new Date().toISOString(),
+          ':now': now,
+          ':email': target.email,
+          ':fullName': target.fullName,
+          ':role': target.baseRole,
+          ':active': target.enabled ? 'ACTIVE' : 'DISABLED',
+          ':tn': 'UserProfile',
         },
       })
     );
