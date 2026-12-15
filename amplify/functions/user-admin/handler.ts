@@ -22,7 +22,7 @@ import {
   PutCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { sendCloudflareEmail } from '../cloudflare-mailer/handler';
+import { sendCloudflareEmail, type MailerResult } from '../cloudflare-mailer/handler';
 
 const cognito = new CognitoIdentityProviderClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -54,6 +54,11 @@ type AmplifyDataFunctionEvent = Partial<AppSyncResolverEvent<Record<string, unkn
 
 function resolveFieldName(event: AmplifyDataFunctionEvent): string {
   return event?.fieldName ?? event?.info?.fieldName ?? '';
+}
+
+function formatMailErrorForAudit(res: MailerResult): string {
+  const code = res.errorCode !== undefined ? `[${res.errorCode}] ` : '';
+  return `${code}${res.errorMessage ?? 'error desconocido'}`.slice(0, 180);
 }
 
 interface StepUpChallengeRecord {
@@ -630,13 +635,17 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       ipAddress: actor.sourceIp,
       details: mailRes.ok
         ? `Código Step-Up emitido para acción ${action}.`
-        : `Fallo al enviar correo Step-Up: ${mailRes.errorMessage ?? 'error desconocido'}`,
+        : `Fallo al enviar correo Step-Up: ${formatMailErrorForAudit(mailRes)}`,
     });
 
     if (!mailRes.ok) {
+      const planHint =
+        mailRes.errorCode === 10208
+          ? ' (Plan Cloudflare Free: tu correo debe estar verificado en Destination Addresses).'
+          : '';
       return {
         ok: false,
-        message: 'No pudimos enviar el código Step-Up a tu correo. Intenta de nuevo en unos momentos.',
+        message: `No pudimos enviar el código Step-Up a tu correo${planHint} Revisa la Bitácora de Seguridad para el detalle técnico.`,
       };
     }
 
@@ -831,8 +840,11 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    // Enviar invitación institucional vía Cloudflare Email Service
+    // 1. Intentar invitación institucional en español vía Cloudflare Email Service
     let mailSent = false;
+    let mailProvider: 'CLOUDFLARE' | 'COGNITO_FALLBACK' | 'NONE' = 'NONE';
+    let mailErrorCode: number | undefined;
+    let mailErrorAudit = '';
     try {
       const loginUrl = `${APP_BASE_URL}/admin/login`;
       const mailRes = await sendCloudflareEmail({
@@ -862,10 +874,51 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
           </div>
         `,
       });
-      mailSent = mailRes.ok;
+      if (mailRes.ok) {
+        mailSent = true;
+        mailProvider = 'CLOUDFLARE';
+      } else {
+        mailErrorCode = mailRes.errorCode;
+        mailErrorAudit = formatMailErrorForAudit(mailRes);
+        console.warn('[USER_ADMIN_MAIL_REJECTED]', {
+          action: 'USER_CREATED',
+          errorCode: mailRes.errorCode,
+          errorMessage: mailRes.errorMessage,
+        });
+      }
     } catch (mailErr) {
-      console.warn('[USER_ADMIN_MAIL_WARNING] Error enviando bienvenida:', mailErr);
+      mailErrorAudit = mailErr instanceof Error ? mailErr.message.slice(0, 160) : 'excepción';
+      console.warn('[USER_ADMIN_MAIL_WARNING] Error enviando bienvenida:', mailErrorAudit);
     }
+
+    // 2. Respaldo automático con Amazon Cognito (no-reply@verificationemail.com) si Cloudflare falla
+    let cognitoFallbackError = '';
+    if (!mailSent) {
+      try {
+        await cognito.send(
+          new AdminCreateUserCommand({
+            UserPoolId: USER_POOL_ID,
+            Username: cognitoUsername,
+            TemporaryPassword: temporaryPassword,
+            MessageAction: 'RESEND',
+            DesiredDeliveryMediums: ['EMAIL'],
+          })
+        );
+        mailSent = true;
+        mailProvider = 'COGNITO_FALLBACK';
+      } catch (fallbackErr) {
+        cognitoFallbackError =
+          fallbackErr instanceof Error ? fallbackErr.message.slice(0, 140) : 'error Cognito RESEND';
+        console.error('[USER_ADMIN_COGNITO_FALLBACK_ERROR]', { error: cognitoFallbackError });
+      }
+    }
+
+    const deliveryAudit =
+      mailProvider === 'CLOUDFLARE'
+        ? 'ENVIADO (Cloudflare)'
+        : mailProvider === 'COGNITO_FALLBACK'
+          ? `ENVIADO (Respaldo AWS Cognito; Cloudflare falló: ${mailErrorAudit || 'sin detalle'})`
+          : `PENDIENTE (Cloudflare: ${mailErrorAudit || 'sin detalle'}; Cognito: ${cognitoFallbackError || 'sin detalle'})`;
 
     await writeAuditLog({
       actorUserId: actor.userId,
@@ -876,8 +929,21 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       method: authMethod,
       outcome: 'SUCCESS',
       ipAddress: actor.sourceIp,
-      details: `Cuenta creada para ${email} con rol ${baseRole}${departmentId ? ` (depto: ${departmentId})` : ''}. Correo bienvenida: ${mailSent ? 'ENVIADO' : 'PENDIENTE'}.`,
+      details: `Cuenta creada para ${email} con rol ${baseRole}${departmentId ? ` (depto: ${departmentId})` : ''}. Correo bienvenida: ${deliveryAudit}.`,
     });
+
+    let responseMessage = '';
+    if (mailProvider === 'CLOUDFLARE') {
+      responseMessage = `Usuario ${fullName} creado y correo de acceso temporal enviado a ${email} desde notificaciones@addiosproveera.org.`;
+    } else if (mailProvider === 'COGNITO_FALLBACK') {
+      responseMessage = `Usuario ${fullName} creado. Cloudflare no pudo enviar el correo, pero AWS Cognito envió automáticamente la contraseña temporal a ${email} (no-reply@verificationemail.com).`;
+    } else {
+      const mailFailureHint =
+        mailErrorCode === 10208
+          ? ' Cloudflare (plan Free) exige verificar ese correo en Destination Addresses.'
+          : ' Revisa el detalle técnico en la Bitácora de Seguridad.';
+      responseMessage = `Usuario ${fullName} creado, pero no se pudo enviar el correo de bienvenida.${mailFailureHint}`;
+    }
 
     return {
       ok: true,
@@ -885,9 +951,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       email,
       baseRole,
       mailSent,
-      message: mailSent
-        ? `Usuario ${fullName} creado y correo de acceso temporal enviado a ${email}.`
-        : `Usuario ${fullName} creado, pero no se pudo enviar el correo de bienvenida automáticamente. Verifica la configuración de correo.`,
+      message: responseMessage,
     };
   }
 
@@ -1118,7 +1182,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
 
     if (roleChanged) {
       try {
-        await sendCloudflareEmail({
+        const mailRes = await sendCloudflareEmail({
           to: target.email,
           subject: 'Actualización de Rol Institucional — Iglesia Dios Proveerá',
           text: `Hola ${fullName}. Tu rol institucional fue actualizado de ${target.baseRole} a ${nextRole} por ${actor.fullName} (${actor.role}). Por seguridad, tus sesiones activas fueron cerradas; vuelve a iniciar sesión para aplicar tus nuevos permisos.`,
@@ -1133,6 +1197,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
             </div>
           `,
         });
+        if (!mailRes.ok) {
+          console.warn('[USER_ADMIN_ROLE_MAIL_REJECTED]', {
+            errorCode: mailRes.errorCode,
+            errorMessage: mailRes.errorMessage,
+          });
+        }
       } catch (mailErr) {
         console.warn('[USER_ADMIN_ROLE_MAIL_WARNING]', mailErr);
       }
@@ -1293,7 +1363,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     );
 
     try {
-      await sendCloudflareEmail({
+      const mailRes = await sendCloudflareEmail({
         to: target.email,
         subject: enabled
           ? 'Tu cuenta institucional fue reactivada — Iglesia Dios Proveerá'
@@ -1311,6 +1381,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
           </div>
         `,
       });
+      if (!mailRes.ok) {
+        console.warn('[USER_ADMIN_STATUS_MAIL_REJECTED]', {
+          errorCode: mailRes.errorCode,
+          errorMessage: mailRes.errorMessage,
+        });
+      }
     } catch (mailErr) {
       console.warn('[USER_ADMIN_STATUS_MAIL_WARNING]', mailErr);
     }
@@ -1453,6 +1529,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
 
     // 4. Alerta obligatoria por Cloudflare Email al usuario afectado
     let mailSent = false;
+    let mailErrorAudit = '';
     try {
       const mailRes = await sendCloudflareEmail({
         to: target.email,
@@ -1474,8 +1551,16 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
         `,
       });
       mailSent = mailRes.ok;
+      if (!mailRes.ok) {
+        mailErrorAudit = formatMailErrorForAudit(mailRes);
+        console.warn('[USER_ADMIN_MFA_MAIL_REJECTED]', {
+          errorCode: mailRes.errorCode,
+          errorMessage: mailRes.errorMessage,
+        });
+      }
     } catch (mailErr) {
-      console.warn('[USER_ADMIN_MFA_MAIL_WARNING]', mailErr);
+      mailErrorAudit = mailErr instanceof Error ? mailErr.message.slice(0, 160) : 'excepción';
+      console.warn('[USER_ADMIN_MFA_MAIL_WARNING]', mailErrorAudit);
     }
 
     await writeAuditLog({
@@ -1487,7 +1572,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       method: stepUp.method,
       outcome: 'SUCCESS',
       ipAddress: actor.sourceIp,
-      details: `MFA TOTP restablecido y sesiones revocadas para ${target.email}. Motivo: ${reason}. Alerta correo: ${mailSent ? 'ENVIADA' : 'FALLO'}.`,
+      details: `MFA TOTP restablecido y sesiones revocadas para ${target.email}. Motivo: ${reason}. Alerta correo: ${mailSent ? 'ENVIADA' : `FALLO (${mailErrorAudit || 'sin detalle'})`}.`,
     });
 
     return {
@@ -1498,7 +1583,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       mailSent,
       message: mailSent
         ? `MFA restablecido para ${target.fullName}. Se cerraron sus sesiones y se envió alerta de seguridad a ${target.email}.`
-        : `MFA restablecido para ${target.fullName} y sesiones cerradas (aviso: no se pudo confirmar el envío del correo de alerta).`,
+        : `MFA restablecido para ${target.fullName} y sesiones cerradas (aviso: Cloudflare rechazó el correo de alerta; revisa la Bitácora).`,
     };
   }
 
