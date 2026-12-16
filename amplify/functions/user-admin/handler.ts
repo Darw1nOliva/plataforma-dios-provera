@@ -548,7 +548,8 @@ async function verifyStepUpAuth(params: {
 /**
  * Envío híbrido de invitación / contraseña temporal:
  * 1) Intenta correo institucional en español vía Cloudflare Email Service.
- * 2) Si Cloudflare rechaza el destinatario/envío, usa respaldo automático AWS Cognito (RESEND).
+ * 2) Si Cloudflare rechaza el envío, usa respaldo automático AWS Cognito (RESEND)
+ *    pasando `Username: email` (requerido por Cognito cuando loginWith.email = true).
  */
 async function deliverTemporaryCredentialEmail(params: {
   email: string;
@@ -556,7 +557,6 @@ async function deliverTemporaryCredentialEmail(params: {
   baseRole: BaseRole;
   departmentId?: string;
   temporaryPassword: string;
-  cognitoUsername: string;
   actor: ActorContext;
   isPasswordReset: boolean;
 }): Promise<{
@@ -571,7 +571,6 @@ async function deliverTemporaryCredentialEmail(params: {
     baseRole,
     departmentId,
     temporaryPassword,
-    cognitoUsername,
     actor,
     isPasswordReset,
   } = params;
@@ -643,7 +642,7 @@ async function deliverTemporaryCredentialEmail(params: {
       await cognito.send(
         new AdminCreateUserCommand({
           UserPoolId: USER_POOL_ID,
-          Username: cognitoUsername,
+          Username: email,
           TemporaryPassword: temporaryPassword,
           MessageAction: 'RESEND',
           DesiredDeliveryMediums: ['EMAIL'],
@@ -787,7 +786,9 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       const planHint =
         mailRes.errorCode === 10208
           ? ' (Plan Cloudflare Free: tu correo debe estar verificado en Destination Addresses).'
-          : '';
+          : mailRes.errorCode === 10000
+            ? ' (Cloudflare [10000]: verifica CLOUDFLARE_ACCOUNT_ID y los permisos Email Sending del token).'
+            : '';
       return {
         ok: false,
         message: `No pudimos enviar el código Step-Up a tu correo${planHint} Revisa la Bitácora de Seguridad para el detalle técnico.`,
@@ -996,7 +997,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       baseRole,
       departmentId,
       temporaryPassword,
-      cognitoUsername,
       actor,
       isPasswordReset: false,
     });
@@ -1019,11 +1019,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     } else if (delivery.mailProvider === 'COGNITO_FALLBACK') {
       responseMessage = `Usuario ${fullName} creado. AWS Cognito envió automáticamente la contraseña temporal a ${email} (no-reply@verificationemail.com).`;
     } else {
-      const mailFailureHint =
-        delivery.mailErrorCode === 10208
-          ? ' Puedes copiar la contraseña temporal abajo para entregarla personalmente.'
-          : ' Puedes copiar la contraseña temporal abajo o reenviarla luego desde su tarjeta.';
-      responseMessage = `Usuario ${fullName} creado, pero no se pudo entregar el correo automáticamente.${mailFailureHint}`;
+      responseMessage = `Usuario ${fullName} creado, pero no se pudo entregar el correo automáticamente. Puedes copiar la contraseña temporal abajo o reenviarla luego desde su tarjeta.`;
     }
 
     return {
@@ -1773,7 +1769,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       fullName: target.fullName,
       baseRole: target.baseRole,
       temporaryPassword,
-      cognitoUsername: target.username,
       actor,
       isPasswordReset: true,
     });
