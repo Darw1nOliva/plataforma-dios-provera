@@ -7,6 +7,7 @@ import { cloudflareMailer } from './functions/cloudflare-mailer/resource';
 import { imageSanitizer } from './functions/image-sanitizer/resource';
 import { authSecurity } from './functions/auth-security/resource';
 import { userAdmin } from './functions/user-admin/resource';
+import { cmsAdmin } from './functions/cms-admin/resource';
 
 const backend = defineBackend({
   auth,
@@ -16,6 +17,7 @@ const backend = defineBackend({
   imageSanitizer,
   authSecurity,
   userAdmin,
+  cmsAdmin,
 });
 
 // Endurecimiento de Amazon Cognito (Normativa NIST SP 800-63B / OWASP ASVS)
@@ -101,3 +103,20 @@ backend.userAdmin.resources.lambda.addToRolePolicy(
     resources: [backend.auth.resources.userPool.userPoolArn],
   })
 );
+
+// 7. Permisos mínimos estrictos para la Lambda cms-admin (Módulo 3 — Sección 2.6)
+const newsEventTable = backend.data.resources.tables['NewsEvent'];
+const ministryTable = backend.data.resources.tables['Ministry'];
+const siteSettingsTable = backend.data.resources.tables['SiteSettings'];
+
+userProfileTable.grantReadData(backend.cmsAdmin.resources.lambda);
+ministryTable.grantReadData(backend.cmsAdmin.resources.lambda);
+newsEventTable.grantReadWriteData(backend.cmsAdmin.resources.lambda);
+siteSettingsTable.grantReadWriteData(backend.cmsAdmin.resources.lambda);
+auditLogTable.grantWriteData(backend.cmsAdmin.resources.lambda);
+
+backend.cmsAdmin.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
+backend.cmsAdmin.addEnvironment('NEWS_EVENT_TABLE', newsEventTable.tableName);
+backend.cmsAdmin.addEnvironment('MINISTRY_TABLE', ministryTable.tableName);
+backend.cmsAdmin.addEnvironment('SITE_SETTINGS_TABLE', siteSettingsTable.tableName);
+backend.cmsAdmin.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);

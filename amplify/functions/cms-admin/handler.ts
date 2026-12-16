@@ -1,0 +1,452 @@
+import { randomUUID } from 'node:crypto';
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
+import {
+  DynamoDBDocumentClient,
+  GetCommand,
+  PutCommand,
+  UpdateCommand,
+  DeleteCommand,
+} from '@aws-sdk/lib-dynamodb';
+
+const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
+
+const USER_PROFILE_TABLE = process.env.USER_PROFILE_TABLE ?? '';
+const NEWS_EVENT_TABLE = process.env.NEWS_EVENT_TABLE ?? '';
+const MINISTRY_TABLE = process.env.MINISTRY_TABLE ?? '';
+const SITE_SETTINGS_TABLE = process.env.SITE_SETTINGS_TABLE ?? '';
+const AUDIT_LOG_TABLE = process.env.AUDIT_LOG_TABLE ?? '';
+
+interface AppSyncIdentity {
+  sub?: string;
+  username?: string;
+  claims?: {
+    sub?: string;
+    email?: string;
+    'cognito:groups'?: string[] | string;
+  };
+}
+
+interface AppSyncEvent {
+  fieldName?: string;
+  info?: { fieldName?: string };
+  arguments?: Record<string, unknown>;
+  identity?: AppSyncIdentity;
+  request?: { headers?: Record<string, string> };
+}
+
+interface ActorProfile {
+  userId: string;
+  email: string;
+  fullName: string;
+  baseRole: 'SA' | 'ADM' | 'LIDER' | 'OP' | 'AUD' | 'MIEM';
+  departmentId: string | null;
+  canMedia: boolean;
+  status: 'ACTIVE' | 'FIRST_LOGIN' | 'DISABLED';
+}
+
+function slugifyDept(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function isValidIsoDate(value: string): boolean {
+  return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+async function writeAuditLog(params: {
+  actorUserId: string;
+  actorEmail: string;
+  actorRole: string;
+  action: string;
+  targetResource?: string;
+  outcome: 'SUCCESS' | 'REJECTED' | 'BLOCKED' | 'FAILED';
+  ipAddress?: string;
+  details?: string;
+}) {
+  if (!AUDIT_LOG_TABLE) return;
+  const now = new Date().toISOString();
+  await ddb.send(
+    new PutCommand({
+      TableName: AUDIT_LOG_TABLE,
+      Item: {
+        id: randomUUID(),
+        __typename: 'SecurityAuditLog',
+        timestamp: now,
+        createdAt: now,
+        updatedAt: now,
+        actorUserId: params.actorUserId,
+        actorEmail: params.actorEmail,
+        actorRole: params.actorRole,
+        action: params.action,
+        targetResource: params.targetResource ?? null,
+        method: 'CMS_GRAPHQL_LAMBDA',
+        outcome: params.outcome,
+        ipAddress: params.ipAddress ?? null,
+        details: params.details ?? null,
+      },
+    })
+  );
+}
+
+async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfile | null> {
+  const userId = identity?.sub ?? identity?.claims?.sub ?? '';
+  if (!userId || !USER_PROFILE_TABLE) return null;
+
+  const res = await ddb.send(
+    new GetCommand({
+      TableName: USER_PROFILE_TABLE,
+      Key: { userId },
+    })
+  );
+
+  const item = res.Item;
+  if (!item) return null;
+
+  return {
+    userId,
+    email: String(item.email ?? identity?.claims?.email ?? 'desconocido@addiosproveera.org'),
+    fullName: String(item.fullName ?? 'Usuario Institucional'),
+    baseRole: (item.baseRole as ActorProfile['baseRole']) ?? 'MIEM',
+    departmentId: item.departmentId ? String(item.departmentId) : null,
+    canMedia: Boolean(item.canMedia),
+    status: (item.status as ActorProfile['status']) ?? 'ACTIVE',
+  };
+}
+
+export const handler = async (event: AppSyncEvent) => {
+  // Regla obligatoria Amplify Gen 2: resolver nombre de operación desde event.fieldName
+  const fieldName = event?.fieldName ?? event?.info?.fieldName ?? '';
+  const args = event?.arguments ?? {};
+  const ipAddress =
+    event?.request?.headers?.['cf-connecting-ip'] ??
+    event?.request?.headers?.['x-forwarded-for']?.split(',')[0]?.trim();
+
+  const actor = await loadVerifiedActor(event?.identity);
+  if (!actor || actor.status !== 'ACTIVE') {
+    await writeAuditLog({
+      actorUserId: event?.identity?.sub ?? 'anonymous',
+      actorEmail: event?.identity?.claims?.email ?? 'unknown',
+      actorRole: 'UNKNOWN',
+      action: `CMS_${fieldName || 'UNKNOWN'}`,
+      outcome: 'BLOCKED',
+      ipAddress,
+      details: 'Perfil inactivo o no verificado en UserProfile.',
+    });
+    return {
+      ok: false,
+      message: 'Cuenta no habilitada para publicar o administrar contenido institucional.',
+    };
+  }
+
+  const isCentralAdmin = actor.baseRole === 'SA' || actor.baseRole === 'ADM';
+  const isDeptPublisher =
+    (actor.baseRole === 'LIDER' || (actor.baseRole === 'OP' && actor.canMedia)) &&
+    Boolean(actor.departmentId);
+
+  // =========================================================
+  // 1. PUBLICAR NOTICIA O PRÓXIMO EVENTO (SECCIÓN 2.6)
+  // =========================================================
+  if (fieldName === 'publishNewsEvent') {
+    if (!isCentralAdmin && !isDeptPublisher) {
+      await writeAuditLog({
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        actorRole: actor.baseRole,
+        action: 'CMS_PUBLISH_NEWS_DENIED',
+        outcome: 'REJECTED',
+        ipAddress,
+        details: 'Rol/capacidad insuficiente para publicar noticias o eventos.',
+      });
+      return {
+        ok: false,
+        message:
+          'No tienes permisos para publicar noticias o eventos (requiere SA, ADM, LIDER o OP con ✦ MED).',
+      };
+    }
+
+    const title = String(args.title ?? '').trim();
+    const category = String(args.category ?? '').trim();
+    const rawEventDate = args.eventDate ? String(args.eventDate).trim() : '';
+    const requestedMinistryId = args.ministryId ? String(args.ministryId).trim() : '';
+    const summary = String(args.summary ?? '').trim();
+    const requestedPin = Boolean(args.isPinned);
+
+    if (title.length < 3 || title.length > 160) {
+      return { ok: false, message: 'El titular debe tener entre 3 y 160 caracteres.' };
+    }
+    if (category.length < 2 || category.length > 60) {
+      return { ok: false, message: 'La categoría es obligatoria (2 a 60 caracteres).' };
+    }
+    if (summary.length < 6 || summary.length > 600) {
+      return { ok: false, message: 'La descripción breve debe tener entre 6 y 600 caracteres.' };
+    }
+
+    // Regla 2.6: Fecha obligatoria SOLO cuando Categoría === "Evento especial"
+    const isSpecialEvent = category.toLowerCase() === 'evento especial';
+    if (isSpecialEvent) {
+      if (!rawEventDate || !isValidIsoDate(rawEventDate)) {
+        return {
+          ok: false,
+          message:
+            'La fecha del evento es obligatoria (formato YYYY-MM-DD) para «Evento especial».',
+        };
+      }
+    }
+
+    // Resolver ministerio de origen únicamente desde registros existentes en Ministry
+    let resolvedMinistryId: string | null = null;
+    let resolvedMinistryName: string | null = null;
+
+    if (requestedMinistryId && MINISTRY_TABLE) {
+      const mRes = await ddb.send(
+        new GetCommand({
+          TableName: MINISTRY_TABLE,
+          Key: { id: requestedMinistryId },
+        })
+      );
+      if (!mRes.Item || mRes.Item.status === 'ARCHIVED') {
+        return {
+          ok: false,
+          message: 'El ministerio o departamento seleccionado no existe o está archivado.',
+        };
+      }
+      resolvedMinistryId = String(mRes.Item.id);
+      resolvedMinistryName = String(mRes.Item.name);
+    }
+
+    // Enforzar aislamiento departamental para LIDER y OP (✦ MED)
+    if (!isCentralAdmin) {
+      const userDept = actor.departmentId ?? '';
+      if (!resolvedMinistryName) {
+        resolvedMinistryName = userDept;
+      } else if (slugifyDept(resolvedMinistryName) !== slugifyDept(userDept)) {
+        await writeAuditLog({
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          actorRole: actor.baseRole,
+          action: 'CMS_DEPT_SPOOF_BLOCKED',
+          outcome: 'BLOCKED',
+          ipAddress,
+          details: `Intento de publicar bajo "${resolvedMinistryName}" siendo de "${userDept}".`,
+        });
+        return {
+          ok: false,
+          message:
+            'Solo puedes publicar noticias o eventos correspondientes a tu propio ministerio o departamento.',
+        };
+      }
+    }
+
+    // Regla 2.6: Fijar aviso prioritario solo SA, ADM o LIDER en su departamento
+    const canPinNotice = isCentralAdmin || actor.baseRole === 'LIDER';
+    const finalPinned = canPinNotice ? requestedPin : false;
+
+    const nowIso = new Date().toISOString();
+    const newsId = randomUUID();
+
+    await ddb.send(
+      new PutCommand({
+        TableName: NEWS_EVENT_TABLE,
+        Item: {
+          id: newsId,
+          __typename: 'NewsEvent',
+          title,
+          category,
+          eventDate: isSpecialEvent ? rawEventDate : null,
+          ministryId: resolvedMinistryId,
+          ministryName: resolvedMinistryName,
+          summary,
+          isPinned: finalPinned,
+          status: 'PUBLISHED',
+          authorUserId: actor.userId,
+          authorName: actor.fullName,
+          authorRole: actor.baseRole,
+          publishedAt: nowIso,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        },
+      })
+    );
+
+    // Persistir categoría nueva en catálogo dinámico de SiteSettings si no existía
+    if (SITE_SETTINGS_TABLE) {
+      try {
+        const settingsRes = await ddb.send(
+          new GetCommand({
+            TableName: SITE_SETTINGS_TABLE,
+            Key: { settingKey: 'MAIN' },
+          })
+        );
+        const existingCats: string[] = Array.isArray(settingsRes.Item?.newsCategories)
+          ? settingsRes.Item.newsCategories.map(String)
+          : ['Noticia', 'Evento especial', 'Aviso pastoral', 'Jóvenes', 'Misiones', 'Comunidad'];
+
+        const alreadyExists = existingCats.some(
+          (c) => c.trim().toLowerCase() === category.toLowerCase()
+        );
+
+        if (!alreadyExists && settingsRes.Item) {
+          const updatedCats = [...existingCats, category].slice(0, 40);
+          await ddb.send(
+            new UpdateCommand({
+              TableName: SITE_SETTINGS_TABLE,
+              Key: { settingKey: 'MAIN' },
+              UpdateExpression: 'SET newsCategories = :cats, updatedAt = :now',
+              ExpressionAttributeValues: {
+                ':cats': updatedCats,
+                ':now': nowIso,
+              },
+            })
+          );
+        }
+      } catch {
+        // No bloquea la publicación si SiteSettings aún no está inicializado
+      }
+    }
+
+    await writeAuditLog({
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.baseRole,
+      action: 'CMS_NEWS_PUBLISHED',
+      targetResource: newsId,
+      outcome: 'SUCCESS',
+      ipAddress,
+      details: `[${category}] ${title}${resolvedMinistryName ? ` · Depto: ${resolvedMinistryName}` : ''}`,
+    });
+
+    return {
+      ok: true,
+      itemId: newsId,
+      message: 'Publicación guardada y visible en el sitio público.',
+    };
+  }
+
+  // =========================================================
+  // 2. ACTUALIZAR ESTADO / FIJADO DE NOTICIA (SECCIÓN 2.6)
+  // =========================================================
+  if (fieldName === 'updateNewsEventState') {
+    const newsId = String(args.newsId ?? '').trim();
+    if (!newsId) return { ok: false, message: 'Identificador de publicación requerido.' };
+
+    const existingRes = await ddb.send(
+      new GetCommand({
+        TableName: NEWS_EVENT_TABLE,
+        Key: { id: newsId },
+      })
+    );
+    const existing = existingRes.Item;
+    if (!existing) {
+      return { ok: false, message: 'La publicación solicitada no existe.' };
+    }
+
+    const sameDept =
+      Boolean(actor.departmentId) &&
+      Boolean(existing.ministryName) &&
+      slugifyDept(String(existing.ministryName)) === slugifyDept(actor.departmentId ?? '');
+
+    if (!isCentralAdmin && !(isDeptPublisher && sameDept)) {
+      await writeAuditLog({
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        actorRole: actor.baseRole,
+        action: 'CMS_UPDATE_NEWS_DENIED',
+        targetResource: newsId,
+        outcome: 'REJECTED',
+        ipAddress,
+        details: 'Intento no autorizado de modificar estado de publicación.',
+      });
+      return {
+        ok: false,
+        message: 'No tienes permisos para modificar esta publicación.',
+      };
+    }
+
+    const nextStatus =
+      args.status === 'PUBLISHED' || args.status === 'ARCHIVED'
+        ? String(args.status)
+        : String(existing.status ?? 'PUBLISHED');
+
+    const canPinNotice = isCentralAdmin || actor.baseRole === 'LIDER';
+    const nextPinned =
+      typeof args.isPinned === 'boolean' && canPinNotice
+        ? args.isPinned
+        : Boolean(existing.isPinned);
+
+    const nowIso = new Date().toISOString();
+    await ddb.send(
+      new UpdateCommand({
+        TableName: NEWS_EVENT_TABLE,
+        Key: { id: newsId },
+        UpdateExpression: 'SET #st = :st, isPinned = :pin, updatedAt = :now',
+        ExpressionAttributeNames: { '#st': 'status' },
+        ExpressionAttributeValues: {
+          ':st': nextStatus,
+          ':pin': nextPinned,
+          ':now': nowIso,
+        },
+      })
+    );
+
+    await writeAuditLog({
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.baseRole,
+      action: 'CMS_NEWS_UPDATED',
+      targetResource: newsId,
+      outcome: 'SUCCESS',
+      ipAddress,
+      details: `Estado: ${nextStatus} · Prioritario: ${nextPinned ? 'Sí' : 'No'}`,
+    });
+
+    return {
+      ok: true,
+      itemId: newsId,
+      message: 'Publicación actualizada correctamente.',
+    };
+  }
+
+  // =========================================================
+  // 3. ELIMINAR NOTICIA (SOLO SA / ADM)
+  // =========================================================
+  if (fieldName === 'deleteNewsEvent') {
+    if (!isCentralAdmin) {
+      return { ok: false, message: 'Solo SA o ADM pueden eliminar publicaciones.' };
+    }
+    const newsId = String(args.newsId ?? '').trim();
+    if (!newsId) return { ok: false, message: 'Identificador requerido.' };
+
+    await ddb.send(
+      new DeleteCommand({
+        TableName: NEWS_EVENT_TABLE,
+        Key: { id: newsId },
+      })
+    );
+
+    await writeAuditLog({
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.baseRole,
+      action: 'CMS_NEWS_DELETED',
+      targetResource: newsId,
+      outcome: 'SUCCESS',
+      ipAddress,
+      details: 'Publicación eliminada por administración central.',
+    });
+
+    return {
+      ok: true,
+      itemId: newsId,
+      message: 'Publicación eliminada.',
+    };
+  }
+
+  return {
+    ok: false,
+    message: `Operación CMS no soportada: ${fieldName}`,
+  };
+};

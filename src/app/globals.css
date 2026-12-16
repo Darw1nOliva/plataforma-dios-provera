@@ -13,21 +13,17 @@
   --color-oroclaro: var(--text-highlight);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
-
   --font-serif: var(--font-instrument-serif), Georgia, serif;
   --font-display: var(--font-bebas-neue), Impact, "Arial Narrow", sans-serif;
   --font-sans: var(--font-geist), "SF Pro Text", -apple-system, Helvetica, Arial, sans-serif;
 }
 
-/* =========================================================
-   TOKENS SEMÁNTICOS — ROJO BRASA NOCTURNO (POR DEFECTO)
-   ========================================================= */
+/* =========================================================TOKENS SEMÁNTICOS — ROJO BRASA NOCTURNO (BASE CONSERVADA)========================================================= */
 :root {
   color-scheme: dark;
   --lx: 50%;
   --ly: 28%;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
-
   --bg-primary: #0A0A0A;
   --bg-stage: #0B0907;
   --bg-secondary: rgba(20, 20, 20, 0.86);
@@ -54,12 +50,41 @@
   --card-shadow: rgba(0, 0, 0, 0.65);
 }
 
-/* =========================================================
-   TOKENS SEMÁNTICOS — ESTILO CLARO EDITORIAL
-   ========================================================= */
+/* =========================================================ACENTO INSTITUCIONAL 2.1 — DORADO SOBRIO EDITORIAL (#0A0A0A)========================================================= */
+[data-accent='gold'] {
+  --bg-primary: #0A0A0A;
+  --bg-stage: #0A0A0A;
+  --text-primary: #F5F4F1;
+  --text-heading: #FFFFFF;
+  --text-highlight: #E8D3A1;
+  --accent: #DFB963;
+  --accent-solid: #966D1E;
+  --accent-hover: #805B16;
+  --accent-soft: rgba(212, 175, 55, 0.15);
+  --accent-border: rgba(223, 185, 99, 0.44);
+  --accent-glow: rgba(212, 175, 55, 0.20);
+  --ambient-secondary: rgba(223, 185, 99, 0.08);
+}
+
+/* =========================================================ACENTO INSTITUCIONAL 2.1 — AZUL INSTITUCIONAL AD (#0A0A0A)========================================================= */
+[data-accent='blue'] {
+  --bg-primary: #0A0A0A;
+  --bg-stage: #0A0A0A;
+  --text-primary: #F5F4F1;
+  --text-heading: #FFFFFF;
+  --text-highlight: #BFDBFE;
+  --accent: #5B9BF8;
+  --accent-solid: #1D5BD6;
+  --accent-hover: #1749B0;
+  --accent-soft: rgba(37, 99, 235, 0.17);
+  --accent-border: rgba(91, 155, 248, 0.44);
+  --accent-glow: rgba(37, 99, 235, 0.22);
+  --ambient-secondary: rgba(59, 130, 246, 0.09);
+}
+
+/* =========================================================TOKENS SEMÁNTICOS — ESTILO CLARO EDITORIAL (CONSERVADO)========================================================= */
 [data-theme='light'] {
   color-scheme: light;
-
   --bg-primary: #F8F6F2;
   --bg-stage: #F4F1EA;
   --bg-secondary: rgba(255, 255, 255, 0.88);
@@ -86,9 +111,68 @@
   --card-shadow: rgba(28, 22, 16, 0.10);
 }
 
-/* =========================================================
-   ESTILOS BASE Y FONDO AMBIENTAL INTERACTIVO
-   ========================================================= */
+[data-theme='light'][data-accent='gold'] {
+  --text-highlight: #7C5816;
+  --accent: #966D1E;
+  --accent-solid: #8A6218;
+  --accent-hover: #725011;
+  --accent-soft: rgba(150, 109, 30, 0.11);
+  --accent-border: rgba(150, 109, 30, 0.36);
+  --accent-glow: rgba(150, 109, 30, 0.15);
+  --ambient-secondary: rgba(180, 134, 48, 0.10);
+}
+
+[data-theme='light'][data-accent='blue'] {
+  --text-highlight: #1E40AF;
+  --accent: #1D4ED8;
+  --accent-solid: #1E40AF;
+  --accent-hover: #1E3A8A;
+  --accent-soft: rgba(29, 78, 216, 0.10);
+  --accent-border: rgba(29, 78, 216, 0.34);
+  --accent-glow: rgba(29, 78, 216, 0.15);
+  --ambient-secondary: rgba(37, 99, 235, 0.09);
+}
+
+/* =========================================================VIEW TRANSITIONS API — CROSSFADE PURO (SOLO OPACIDAD)Salida: 250ms | Entrada: 350ms | Easing: ease | Sin movimiento========================================================= */
+.topbar-view-transition {
+  view-transition-name: header;
+}
+
+@keyframes vtCrossfadeOut {
+  from {
+    opacity: 1;
+  }
+
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes vtCrossfadeIn {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+::view-transition-old(root) {
+  animation: 250ms ease both vtCrossfadeOut;
+}
+
+::view-transition-new(root) {
+  animation: 350ms ease both vtCrossfadeIn;
+}
+
+::view-transition-old(header),
+::view-transition-new(header) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+/* =========================================================ESTILOS BASE Y FONDO AMBIENTAL INTERACTIVO========================================================= */
 html {
   background-color: var(--bg-stage);
   scroll-behavior: smooth;
@@ -113,11 +197,7 @@ section[id] {
   z-index: 0;
   pointer-events: none;
   background-color: var(--bg-stage);
-  background-image:
-    radial-gradient(640px circle at var(--lx, 50%) var(--ly, 28%), var(--accent-glow), transparent 62%),
-    radial-gradient(circle at 86% 84%, var(--ambient-secondary), transparent 48%),
-    linear-gradient(var(--grid-line) 1px, transparent 1px),
-    linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
+  background-image: radial-gradient(640px circle at var(--lx, 50%) var(--ly, 28%), var(--accent-glow), transparent 62%), radial-gradient(circle at 86% 84%, var(--ambient-secondary), transparent 48%), linear-gradient(var(--grid-line) 1px, transparent 1px), linear-gradient(90deg, var(--grid-line) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px;
   transition: background-color 0.35s var(--ease);
 }
@@ -127,20 +207,36 @@ section[id] {
   z-index: 1;
 }
 
-/* =========================================================
-   UTILITARIAS SEMÁNTICAS v8.7
-   ========================================================= */
-.text-accent { color: var(--accent); }
-.bg-accent { background-color: var(--accent-solid); }
-.bg-accent-soft { background-color: var(--accent-soft); }
-.border-accent { border-color: var(--accent-border); }
-.hover-bg-accent:hover { background-color: var(--accent-hover); }
-.text-heading { color: var(--text-heading); }
-input[type='checkbox'] { accent-color: var(--accent-solid); }
+/* =========================================================UTILITARIAS SEMÁNTICAS========================================================= */
+.text-accent {
+  color: var(--accent);
+}
 
-/* =========================================================
-   SUPERFICIES GLASSMORPHISM
-   ========================================================= */
+.bg-accent {
+  background-color: var(--accent-solid);
+}
+
+.bg-accent-soft {
+  background-color: var(--accent-soft);
+}
+
+.border-accent {
+  border-color: var(--accent-border);
+}
+
+.hover-bg-accent:hover {
+  background-color: var(--accent-hover);
+}
+
+.text-heading {
+  color: var(--text-heading);
+}
+
+input[type='checkbox'] {
+  accent-color: var(--accent-solid);
+}
+
+/* =========================================================SUPERFICIES GLASSMORPHISM========================================================= */
 .topbar-glass {
   background-color: var(--bg-topbar);
   backdrop-filter: blur(14px);
@@ -157,9 +253,7 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
   background-color: var(--bg-section-alt);
 }
 
-/* =========================================================
-   TIPOGRAFÍA EDITORIAL
-   ========================================================= */
+/* =========================================================TIPOGRAFÍA EDITORIAL========================================================= */
 .font-serif,
 .editorial-title {
   font-synthesis: none;
@@ -195,9 +289,7 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
   font-weight: 400;
 }
 
-/* =========================================================
-   TARJETAS EDITORIALES Y DE PROYECTO
-   ========================================================= */
+/* =========================================================TARJETAS EDITORIALES Y DE PROYECTO========================================================= */
 .editorial-card,
 .editorial-card-static {
   background: linear-gradient(165deg, var(--card-sheen) 0%, var(--bg-card) 100%);
@@ -207,8 +299,7 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
 }
 
 .editorial-card {
-  transition: transform 0.35s var(--ease), border-color 0.35s var(--ease),
-    box-shadow 0.35s var(--ease), background-color 0.35s var(--ease);
+  transition: transform 0.35s var(--ease), border-color 0.35s var(--ease), box-shadow 0.35s var(--ease), background-color 0.35s var(--ease);
 }
 
 .editorial-card:hover {
@@ -231,9 +322,7 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
   box-shadow: 0 22px 44px -18px var(--card-shadow), 0 0 32px -12px var(--accent-glow);
 }
 
-/* =========================================================
-   INPUTS ADMINISTRATIVOS Y TOGGLE DE TEMA
-   ========================================================= */
+/* =========================================================INPUTS ADMINISTRATIVOS Y TOGGLE DE TEMA========================================================= */
 .admin-input {
   width: 100%;
   border-radius: 0.9rem;
@@ -291,16 +380,31 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
   color: var(--accent);
 }
 
-.no-scrollbar::-webkit-scrollbar { display: none; }
-.no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
 
-/* =========================================================
-   ANIMACIONES E IMPRESIÓN US LETTER
-   ========================================================= */
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+/* =========================================================ANIMACIONES E IMPRESIÓN US LETTER========================================================= */
 @keyframes pulseRing {
-  0% { transform: scale(0.9); opacity: 0.75; }
-  70% { transform: scale(1.9); opacity: 0; }
-  100% { transform: scale(1.9); opacity: 0; }
+  0% {
+    transform: scale(0.9);
+    opacity: 0.75;
+  }
+
+  70% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
+
+  100% {
+    transform: scale(1.9);
+    opacity: 0;
+  }
 }
 
 .pulse-ring {
@@ -308,9 +412,19 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
 }
 
 @keyframes bioScan {
-  0% { transform: translateY(-100%); opacity: 0.2; }
-  50% { opacity: 1; }
-  100% { transform: translateY(100%); opacity: 0.2; }
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.2;
+  }
+
+  50% {
+    opacity: 1;
+  }
+
+  100% {
+    transform: translateY(100%);
+    opacity: 0.2;
+  }
 }
 
 .bio-scan-line {
@@ -318,7 +432,18 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse-ring, .bio-scan-line { animation: none; }
+
+  .pulse-ring,
+  .bio-scan-line {
+    animation: none;
+  }
+
+  ::view-transition-group(),
+  ::view-transition-old(),
+  ::view-transition-new(*) {
+    animation-duration: 0.001ms !important;
+    animation-delay: 0s !important;
+  }
 }
 
 @media print {
@@ -326,10 +451,12 @@ input[type='checkbox'] { accent-color: var(--accent-solid); }
     size: letter;
     margin: 0.55in;
   }
+
   body {
     background: #FFFFFF !important;
     color: #0F172A !important;
   }
+
   .no-print,
   #global-ambient-bg {
     display: none !important;

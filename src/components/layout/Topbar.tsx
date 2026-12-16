@@ -1,10 +1,10 @@
 'use client';
 
-import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Moon, Sun, ShieldCheck, UserCheck } from 'lucide-react';
 import { useTheme } from './ThemeProvider';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { ViewTransitionLink } from './ViewTransitionLink';
 
 export function Topbar() {
   const pathname = usePathname();
@@ -13,18 +13,18 @@ export function Topbar() {
   const isAdmin = pathname.startsWith('/admin');
 
   return (
-    <div className="no-print sticky top-0 z-50 topbar-glass border-b border-linea">
+    <div className="no-print sticky top-0 z-50 topbar-glass topbar-view-transition border-b border-linea">
       <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 h-12 flex items-center justify-between gap-2">
         <div className="inline-flex items-center p-0.5 rounded-full bg-charcoal border border-linea">
-          <Link
+          <ViewTransitionLink
             href="/"
             className={`px-3 sm:px-3.5 py-1 rounded-full font-medium transition text-xs sm:text-sm ${
               !isAdmin ? 'bg-accent text-white' : 'text-muted hover:text-heading'
             }`}
           >
             Sitio Público
-          </Link>
-          <Link
+          </ViewTransitionLink>
+          <ViewTransitionLink
             href="/admin"
             prefetch={false}
             className={`px-3 sm:px-3.5 py-1 rounded-full font-medium transition text-xs sm:text-sm inline-flex items-center gap-1.5 ${
@@ -33,7 +33,7 @@ export function Topbar() {
           >
             <ShieldCheck className="w-3.5 h-3.5" />
             Panel Admin
-          </Link>
+          </ViewTransitionLink>
         </div>
 
         <div className="flex items-center gap-2">
@@ -64,7 +64,7 @@ export function Topbar() {
               {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
             </span>
             <span className="hidden sm:inline">
-              {theme === 'dark' ? 'Modo Claro' : 'Rojo Brasa'}
+              {theme === 'dark' ? 'Modo Claro' : 'Modo Nocturno'}
             </span>
           </button>
         </div>
