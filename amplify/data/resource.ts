@@ -131,6 +131,7 @@ const schema = a.schema({
     email: a.string(),
     baseRole: a.string(),
     mailSent: a.boolean(),
+    temporaryPassword: a.string(),
     message: a.string().required(),
   }),
 
@@ -151,6 +152,7 @@ const schema = a.schema({
       fullName: a.string().required(),
       baseRole: a.string().required(),
       departmentId: a.string(),
+      temporaryPassword: a.string(),
       canFinance: a.boolean(),
       canActivities: a.boolean(),
       canMedia: a.boolean(),
@@ -198,6 +200,18 @@ const schema = a.schema({
     .arguments({
       targetUserId: a.id().required(),
       reason: a.string().required(),
+      stepUpCode: a.string(),
+    })
+    .returns(a.ref('AdminUserActionResult'))
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
+    .handler(a.handler.function(userAdmin)),
+
+  adminResetUserPassword: a
+    .mutation()
+    .arguments({
+      targetUserId: a.id().required(),
+      temporaryPassword: a.string(),
+      reason: a.string(),
       stepUpCode: a.string(),
     })
     .returns(a.ref('AdminUserActionResult'))

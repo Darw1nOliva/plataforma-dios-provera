@@ -13,6 +13,8 @@ import {
   X,
   Lock,
   Eye,
+  EyeOff,
+  Copy,
   ArrowRight,
   Fingerprint,
   Smartphone,
@@ -60,8 +62,22 @@ interface AuditSummaryRecord {
   details: string;
 }
 
+interface OneTimeCredentialNotice {
+  fullName: string;
+  email: string;
+  temporaryPassword: string;
+  mailSent: boolean;
+}
+
 type FilterTab = 'todos' | 'activos' | 'desactivados' | 'onboarding';
-type ModalMode = 'NONE' | 'CREATE' | 'EDIT' | 'DETAILS' | 'STATUS' | 'MFA_RESET';
+type ModalMode =
+  | 'NONE'
+  | 'CREATE'
+  | 'EDIT'
+  | 'DETAILS'
+  | 'STATUS'
+  | 'MFA_RESET'
+  | 'PASSWORD_RESET';
 
 const DEPARTMENT_SUGGESTIONS = [
   'Tesorería General',
@@ -135,6 +151,55 @@ function formatShortDateHN(iso: string | null): string {
   }).format(d);
 }
 
+function checkTempPasswordRules(pwd: string) {
+  return {
+    length: pwd.length >= 12 && pwd.length <= 64,
+    upper: /[A-Z]/.test(pwd),
+    lower: /[a-z]/.test(pwd),
+    number: /\d/.test(pwd),
+    symbol: /[^A-Za-z0-9]/.test(pwd),
+    noSpaces: pwd.trim() === pwd && !/\s/.test(pwd),
+  };
+}
+
+function generateClientTemporaryPassword(): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*-_=+';
+  const all = upper + lower + digits + symbols;
+
+  const pick = (charset: string) => {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    return charset[arr[0] % charset.length];
+  };
+
+  const chars: string[] = [
+    pick(upper),
+    pick(upper),
+    pick(lower),
+    pick(lower),
+    pick(digits),
+    pick(digits),
+    pick(symbols),
+    pick(symbols),
+  ];
+
+  while (chars.length < 16) {
+    chars.push(pick(all));
+  }
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const arr = new Uint32Array(1);
+    window.crypto.getRandomValues(arr);
+    const j = arr[0] % (i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+
+  return chars.join('');
+}
+
 export function UsersManagementPanel() {
   const { session } = useAuth();
 
@@ -143,6 +208,11 @@ export function UsersManagementPanel() {
   const [loadingData, setLoadingData] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Credencial temporal de un solo uso (en memoria, nunca persistida en disco)
+  const [oneTimeCredential, setOneTimeCredential] =
+    useState<OneTimeCredentialNotice | null>(null);
+  const [copiedOneTimePwd, setCopiedOneTimePwd] = useState(false);
 
   // Filtros estilo v8.7
   const [activeFilter, setActiveFilter] = useState<FilterTab>('todos');
@@ -159,6 +229,8 @@ export function UsersManagementPanel() {
   const [formFullName, setFormFullName] = useState('');
   const [formRole, setFormRole] = useState<BaseRole>('OP');
   const [formDepartment, setFormDepartment] = useState('');
+  const [formTempPassword, setFormTempPassword] = useState('');
+  const [showTempPassword, setShowTempPassword] = useState(false);
   const [formAuditExpiry, setFormAuditExpiry] = useState('');
   const [formCanFinance, setFormCanFinance] = useState(false);
   const [formCanActivities, setFormCanActivities] = useState(false);
@@ -189,6 +261,8 @@ export function UsersManagementPanel() {
     setStepUpCode('');
     setStepUpHint(null);
     setFormReason('');
+    setFormTempPassword('');
+    setShowTempPassword(false);
   }, [submitting]);
 
   useEffect(() => {
@@ -212,7 +286,6 @@ export function UsersManagementPanel() {
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
 
-      // 1. Cargar perfiles de usuario
       const collectedUsers: UserRecord[] = [];
       let userNextToken: string | undefined = undefined;
       let userPages = 0;
@@ -280,7 +353,6 @@ export function UsersManagementPanel() {
 
       setUsers(collectedUsers);
 
-      // 2. Cargar últimos eventos de SecurityAuditLog
       if (canViewAudit) {
         const collectedLogs: AuditSummaryRecord[] = [];
         let logNextToken: string | undefined = undefined;
@@ -381,6 +453,8 @@ export function UsersManagementPanel() {
     setFormFullName('');
     setFormRole(assignableRoles.includes('OP') ? 'OP' : assignableRoles[0] ?? 'MIEM');
     setFormDepartment('');
+    setFormTempPassword('');
+    setShowTempPassword(false);
     setFormAuditExpiry('');
     setFormCanFinance(false);
     setFormCanActivities(false);
@@ -400,6 +474,8 @@ export function UsersManagementPanel() {
     setFormFullName(target.fullName);
     setFormRole(target.baseRole);
     setFormDepartment(target.departmentId ?? '');
+    setFormTempPassword('');
+    setShowTempPassword(false);
     setFormAuditExpiry(target.auditExpiryDate ?? '');
     setFormCanFinance(target.canFinance);
     setFormCanActivities(target.canActivities);
@@ -438,6 +514,18 @@ export function UsersManagementPanel() {
     setModalMode('MFA_RESET');
   };
 
+  const openPasswordResetModal = (target: UserRecord) => {
+    if (!canMutateUsers) return;
+    setSelectedUser(target);
+    setFormTempPassword('');
+    setShowTempPassword(false);
+    setFormReason('');
+    setStepUpCode('');
+    setStepUpHint(null);
+    setModalError(null);
+    setModalMode('PASSWORD_RESET');
+  };
+
   const handleRoleChangeInForm = (nextRole: BaseRole) => {
     setFormRole(nextRole);
     if (nextRole !== 'LIDER' && nextRole !== 'OP') {
@@ -458,7 +546,12 @@ export function UsersManagementPanel() {
   };
 
   const requestStepUp = async (
-    action: 'CREATE_ELEVATED_USER' | 'UPDATE_USER' | 'SET_USER_STATUS' | 'MFA_RESET',
+    action:
+      | 'CREATE_ELEVATED_USER'
+      | 'UPDATE_USER'
+      | 'SET_USER_STATUS'
+      | 'MFA_RESET'
+      | 'SET_USER_PASSWORD',
     targetUserId?: string
   ) => {
     setStepUpBusy(true);
@@ -492,16 +585,31 @@ export function UsersManagementPanel() {
   const handleCreateSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!canMutateUsers) return;
+
+    if (formTempPassword.length > 0) {
+      const r = checkTempPasswordRules(formTempPassword);
+      if (!r.length || !r.upper || !r.lower || !r.number || !r.symbol || !r.noSpaces) {
+        setModalError(
+          'La contraseña temporal debe tener 12+ caracteres, mayúscula, minúscula, número, símbolo y sin espacios.'
+        );
+        return;
+      }
+    }
+
     setSubmitting(true);
     setModalError(null);
 
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
+      const cleanEmail = formEmail.trim().toLowerCase();
+      const cleanName = formFullName.trim();
+
       const { data, errors } = await client.mutations.adminCreateUser({
-        email: formEmail.trim().toLowerCase(),
-        fullName: formFullName.trim(),
+        email: cleanEmail,
+        fullName: cleanName,
         baseRole: formRole,
         departmentId: formDepartment.trim() || undefined,
+        temporaryPassword: formTempPassword.length > 0 ? formTempPassword : undefined,
         canFinance: formRole === 'OP' ? formCanFinance : false,
         canActivities: formRole === 'OP' ? formCanActivities : false,
         canMedia: formRole === 'OP' || formRole === 'LIDER' ? formCanMedia : false,
@@ -517,8 +625,18 @@ export function UsersManagementPanel() {
       }
 
       setBanner({ type: 'success', text: data.message });
+      if (data.temporaryPassword) {
+        setCopiedOneTimePwd(false);
+        setOneTimeCredential({
+          fullName: cleanName,
+          email: cleanEmail,
+          temporaryPassword: data.temporaryPassword,
+          mailSent: Boolean(data.mailSent),
+        });
+      }
       setModalMode('NONE');
       setSelectedUser(null);
+      setFormTempPassword('');
       await loadDirectoryAndAudit();
     } catch (err) {
       console.error('[CREATE_USER_ERROR]', err);
@@ -633,6 +751,62 @@ export function UsersManagementPanel() {
     }
   };
 
+  const handlePasswordResetSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (!canMutateUsers || !selectedUser) return;
+
+    if (formTempPassword.length > 0) {
+      const r = checkTempPasswordRules(formTempPassword);
+      if (!r.length || !r.upper || !r.lower || !r.number || !r.symbol || !r.noSpaces) {
+        setModalError(
+          'La contraseña temporal debe tener 12+ caracteres, mayúscula, minúscula, número, símbolo y sin espacios.'
+        );
+        return;
+      }
+    }
+
+    setSubmitting(true);
+    setModalError(null);
+
+    try {
+      const client = generateClient<Schema>({ authMode: 'userPool' });
+      const targetSnapshot = selectedUser;
+      const { data, errors } = await client.mutations.adminResetUserPassword({
+        targetUserId: targetSnapshot.userId,
+        temporaryPassword: formTempPassword.length > 0 ? formTempPassword : undefined,
+        reason: formReason.trim() || undefined,
+        stepUpCode: stepUpCode.trim() || undefined,
+      });
+
+      if (errors?.length || !data?.ok) {
+        setModalError(
+          errors?.[0]?.message ?? data?.message ?? 'No se pudo restablecer la contraseña.'
+        );
+        return;
+      }
+
+      setBanner({ type: 'success', text: data.message });
+      if (data.temporaryPassword) {
+        setCopiedOneTimePwd(false);
+        setOneTimeCredential({
+          fullName: targetSnapshot.fullName,
+          email: targetSnapshot.email,
+          temporaryPassword: data.temporaryPassword,
+          mailSent: Boolean(data.mailSent),
+        });
+      }
+      setModalMode('NONE');
+      setSelectedUser(null);
+      setFormTempPassword('');
+      await loadDirectoryAndAudit();
+    } catch (err) {
+      console.error('[PASSWORD_RESET_ERROR]', err);
+      setModalError('Error inesperado al restablecer la contraseña temporal.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   if (!session) return null;
 
   if (!canViewDirectory) {
@@ -663,6 +837,7 @@ export function UsersManagementPanel() {
       formRole === 'ADM');
 
   const createNeedsStepUp = modalMode === 'CREATE' && (formRole === 'SA' || formRole === 'ADM');
+  const tempPwdChecks = checkTempPasswordRules(formTempPassword);
 
   return (
     <section id="admin-tab-users" className="space-y-5">
@@ -681,8 +856,8 @@ export function UsersManagementPanel() {
             )}
           </div>
           <p className="text-xs text-muted mt-1">
-            Las cuentas nunca se borran (solo se desactivan). Todo cambio de cargo, desactivación o
-            restablecimiento MFA exige reconfirmación reforzada (Step-Up Auth).
+            Las cuentas nunca se borran (solo se desactivan). Todo cambio de cargo, desactivación,
+            reenvío de clave o restablecimiento MFA exige reconfirmación reforzada (Step-Up Auth).
           </p>
           {session.baseRole === 'ADM' && (
             <p className="text-[11px] text-oroclaro mt-1">
@@ -742,6 +917,58 @@ export function UsersManagementPanel() {
           >
             <X className="w-4 h-4" />
           </button>
+        </div>
+      )}
+
+      {/* Tarjeta de Credencial Temporal de Un Solo Uso (en memoria, nunca almacenada) */}
+      {oneTimeCredential && (
+        <div className="rounded-3xl p-5 bg-amber-500/10 border border-amber-500/45 space-y-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="space-y-1">
+              <p className="text-xs font-bold uppercase tracking-wider text-amber-300 [[data-theme=light]_&]:text-amber-800 flex items-center gap-1.5">
+                <KeyRound className="w-4 h-4" />
+                Credencial Temporal de Un Solo Uso (Válida 3 Días)
+              </p>
+              <p className="text-xs text-warm">
+                Usuario: <strong className="text-crema">{oneTimeCredential.fullName}</strong> (
+                {oneTimeCredential.email}) ·{' '}
+                {oneTimeCredential.mailSent
+                  ? 'También enviada por correo electrónico.'
+                  : 'El envío de correo no pudo completarse; entrégala por un canal seguro.'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOneTimeCredential(null)}
+              className="p-1.5 rounded-full border border-linea text-muted hover:text-crema"
+              aria-label="Ocultar contraseña temporal"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-2xl bg-obsidian border border-linea px-4 py-3">
+            <code className="font-mono text-sm sm:text-base font-bold text-crema tracking-wider select-all break-all">
+              {oneTimeCredential.temporaryPassword}
+            </code>
+            <button
+              type="button"
+              onClick={async () => {
+                await navigator.clipboard.writeText(oneTimeCredential.temporaryPassword);
+                setCopiedOneTimePwd(true);
+                window.setTimeout(() => setCopiedOneTimePwd(false), 2500);
+              }}
+              className="px-4 py-2 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center justify-center gap-1.5 shrink-0"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              {copiedOneTimePwd ? '¡Copiada!' : 'Copiar contraseña'}
+            </button>
+          </div>
+          <p className="text-[11px] text-muted">
+            Por seguridad Zero Trust, esta contraseña no se almacena en la base de datos y dejará de
+            mostrarse al cerrar este aviso. Al iniciar sesión, el usuario deberá cambiarla y
+            configurar su MFA TOTP.
+          </p>
         </div>
       )}
 
@@ -875,7 +1102,6 @@ export function UsersManagementPanel() {
                 className="editorial-card-static rounded-3xl p-5 flex flex-col justify-between space-y-4"
               >
                 <div className="space-y-3">
-                  {/* Cabecera de la tarjeta */}
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <h3 className="font-serif text-2xl text-crema leading-tight flex flex-wrap items-center gap-2">
@@ -895,7 +1121,6 @@ export function UsersManagementPanel() {
                     </span>
                   </div>
 
-                  {/* Resumen de rol, departamento y MFA */}
                   <div className="rounded-2xl bg-surface border border-linea p-3 text-xs space-y-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <p className="text-oroclaro font-semibold">
@@ -941,7 +1166,6 @@ export function UsersManagementPanel() {
                     </p>
                   </div>
 
-                  {/* Trayectoria / Cargo Vigente */}
                   <div className="space-y-1 text-[11px]">
                     <p className="text-muted font-semibold uppercase tracking-wider text-[10px]">
                       Cargo Institucional Vigente
@@ -964,6 +1188,20 @@ export function UsersManagementPanel() {
                         className="px-3 py-1.5 rounded-full bg-accent-soft border border-accent text-accent font-semibold hover:bg-accent hover:text-white transition"
                       >
                         Cambiar Cargo
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => openPasswordResetModal(u)}
+                        disabled={isSelf}
+                        className="px-3 py-1.5 rounded-full border border-linea text-warm hover:border-accent transition disabled:opacity-40 disabled:cursor-not-allowed"
+                        title={
+                          isSelf
+                            ? 'Usa Mi Cuenta para cambiar tu propia contraseña'
+                            : 'Enviar nueva contraseña temporal / reenviar invitación'
+                        }
+                      >
+                        Reset Contraseña
                       </button>
 
                       <button
@@ -1086,7 +1324,7 @@ export function UsersManagementPanel() {
       )}
 
       {/* ===================================================================
-          MODALES ZERO TRUST (CREAR, CAMBIAR CARGO, SEGURIDAD, ESTADO, MFA)
+          MODALES ZERO TRUST (CREAR, EDITAR, PASSWORD_RESET, SEGURIDAD, ESTADO, MFA)
       =================================================================== */}
       {modalMode !== 'NONE' && (
         <div
@@ -1100,6 +1338,7 @@ export function UsersManagementPanel() {
                 <p className="eyebrow">
                   {modalMode === 'CREATE' && 'Alta Controlada en Cognito'}
                   {modalMode === 'EDIT' && 'Actualización de Cargo y Capacidades v2.0'}
+                  {modalMode === 'PASSWORD_RESET' && 'Acceso Temporal · Reenvío / Reset'}
                   {modalMode === 'DETAILS' && 'Estado de Seguridad y Autenticación'}
                   {modalMode === 'STATUS' && 'Desactivación sin Borrado Físico'}
                   {modalMode === 'MFA_RESET' && 'Procedimiento Crítico · Step-Up Auth'}
@@ -1113,6 +1352,11 @@ export function UsersManagementPanel() {
                   {modalMode === 'EDIT' && (
                     <>
                       Cambiar Cargo · <em>{selectedUser?.fullName}</em>
+                    </>
+                  )}
+                  {modalMode === 'PASSWORD_RESET' && (
+                    <>
+                      Contraseña Temporal · <em>{selectedUser?.fullName}</em>
                     </>
                   )}
                   {modalMode === 'DETAILS' && (
@@ -1257,6 +1501,83 @@ export function UsersManagementPanel() {
                     />
                   </div>
                 </div>
+
+                {/* Contraseña Temporal Opcional al Crear */}
+                {modalMode === 'CREATE' && (
+                  <div className="rounded-2xl p-4 bg-charcoal border border-linea space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <label className="text-xs font-semibold text-crema">
+                        Contraseña Temporal (Opcional · Válida 3 días)
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFormTempPassword(generateClientTemporaryPassword());
+                          setShowTempPassword(true);
+                        }}
+                        className="px-3 py-1 rounded-full border border-accent bg-accent-soft text-accent text-[11px] font-semibold hover:bg-accent hover:text-white transition"
+                      >
+                        Generar segura (16 caracteres)
+                      </button>
+                    </div>
+
+                    <div className="relative">
+                      <input
+                        type={showTempPassword ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={formTempPassword}
+                        onChange={(e) => setFormTempPassword(e.target.value)}
+                        placeholder="Dejar vacío para generar automáticamente en el servidor"
+                        className="admin-input pr-10 font-mono text-xs"
+                      />
+                      {formTempPassword.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setShowTempPassword((v) => !v)}
+                          className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-crema"
+                          aria-label={
+                            showTempPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'
+                          }
+                        >
+                          {showTempPassword ? (
+                            <EyeOff className="w-4 h-4" />
+                          ) : (
+                            <Eye className="w-4 h-4" />
+                          )}
+                        </button>
+                      )}
+                    </div>
+
+                    {formTempPassword.length > 0 ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 text-[11px] pt-1">
+                        {[
+                          ['12+ caracteres', tempPwdChecks.length],
+                          ['Mayúscula (A-Z)', tempPwdChecks.upper],
+                          ['Minúscula (a-z)', tempPwdChecks.lower],
+                          ['Número (0-9)', tempPwdChecks.number],
+                          ['Símbolo (!@#)', tempPwdChecks.symbol],
+                          ['Sin espacios', tempPwdChecks.noSpaces],
+                        ].map(([label, ok]) => (
+                          <span
+                            key={String(label)}
+                            className={
+                              ok
+                                ? 'text-emerald-400 [[data-theme=light]_&]:text-emerald-700'
+                                : 'text-muted'
+                            }
+                          >
+                            {ok ? '✓' : '•'} {label}
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-muted">
+                        Se enviará automáticamente por correo y también se te mostrará una vez al
+                        crear el usuario por si necesitas entregarla personalmente.
+                      </p>
+                    )}
+                  </div>
+                )}
 
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-warm">Rol Base (Matriz v2.0) *</label>
@@ -1453,6 +1774,157 @@ export function UsersManagementPanel() {
                       : modalMode === 'CREATE'
                         ? 'Autorizar y Enviar Invitación'
                         : 'Guardar Cambio de Cargo'}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* FORMULARIO RESET CONTRASEÑA TEMPORAL / REENVIAR INVITACIÓN */}
+            {modalMode === 'PASSWORD_RESET' && selectedUser && canMutateUsers && (
+              <form onSubmit={handlePasswordResetSubmit} className="space-y-4">
+                <div className="rounded-2xl p-4 bg-charcoal border border-linea text-xs space-y-1.5">
+                  <p className="text-crema font-semibold">{selectedUser.fullName}</p>
+                  <p className="text-muted">
+                    {selectedUser.email} · Rol: <strong>{selectedUser.baseRole}</strong>
+                  </p>
+                  <p className="text-warm pt-1">
+                    Se asignará una nueva contraseña temporal válida por <strong>3 días</strong>, se
+                    cerrarán las sesiones previas y se enviará la invitación por correo (con
+                    respaldo automático de AWS Cognito). Al ingresar, el usuario deberá definir su
+                    clave definitiva de 12+ caracteres.
+                  </p>
+                </div>
+
+                <div className="rounded-2xl p-4 bg-charcoal border border-linea space-y-2.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs font-semibold text-crema">
+                      Nueva Contraseña Temporal (Opcional)
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFormTempPassword(generateClientTemporaryPassword());
+                        setShowTempPassword(true);
+                      }}
+                      className="px-3 py-1 rounded-full border border-accent bg-accent-soft text-accent text-[11px] font-semibold hover:bg-accent hover:text-white transition"
+                    >
+                      Generar segura (16 caracteres)
+                    </button>
+                  </div>
+
+                  <div className="relative">
+                    <input
+                      type={showTempPassword ? 'text' : 'password'}
+                      autoComplete="new-password"
+                      value={formTempPassword}
+                      onChange={(e) => setFormTempPassword(e.target.value)}
+                      placeholder="Dejar vacío para generar automáticamente en el servidor"
+                      className="admin-input pr-10 font-mono text-xs"
+                    />
+                    {formTempPassword.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowTempPassword((v) => !v)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-muted hover:text-crema"
+                        aria-label={showTempPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      >
+                        {showTempPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {formTempPassword.length > 0 && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1 text-[11px] pt-1">
+                      {[
+                        ['12+ caracteres', tempPwdChecks.length],
+                        ['Mayúscula (A-Z)', tempPwdChecks.upper],
+                        ['Minúscula (a-z)', tempPwdChecks.lower],
+                        ['Número (0-9)', tempPwdChecks.number],
+                        ['Símbolo (!@#)', tempPwdChecks.symbol],
+                        ['Sin espacios', tempPwdChecks.noSpaces],
+                      ].map(([label, ok]) => (
+                        <span
+                          key={String(label)}
+                          className={
+                            ok
+                              ? 'text-emerald-400 [[data-theme=light]_&]:text-emerald-700'
+                              : 'text-muted'
+                          }
+                        >
+                          {ok ? '✓' : '•'} {label}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-warm">
+                    Motivo (opcional, registrado en bitácora)
+                  </label>
+                  <input
+                    type="text"
+                    value={formReason}
+                    onChange={(e) => setFormReason(e.target.value)}
+                    placeholder="Ej. Reenvío de invitación / contraseña temporal expirada"
+                    className="admin-input"
+                  />
+                </div>
+
+                <div className="rounded-2xl p-4 bg-accent-soft/60 border border-accent space-y-3">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div>
+                      <p className="text-xs font-semibold text-crema">Autorización Step-Up</p>
+                      <p className="text-[11px] text-warm/90">
+                        Solicita un código de 6 dígitos a tu correo o usa una sesión TOTP menor a 5
+                        min.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={stepUpBusy}
+                      onClick={() => void requestStepUp('SET_USER_PASSWORD', selectedUser.userId)}
+                      className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      {stepUpBusy ? 'Enviando...' : 'Enviar Código'}
+                    </button>
+                  </div>
+                  {stepUpHint && (
+                    <p className="text-[11px] text-emerald-300 [[data-theme=light]_&]:text-emerald-800">
+                      {stepUpHint}
+                    </p>
+                  )}
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={stepUpCode}
+                    onChange={(e) => setStepUpCode(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Código Step-Up de 6 dígitos (opcional si sesión < 5 min)"
+                    className="admin-input tracking-[0.25em] font-mono text-center"
+                  />
+                </div>
+
+                <div className="flex justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={closeModal}
+                    disabled={submitting}
+                    className="px-4 py-2 rounded-full border border-linea text-xs sm:text-sm text-warm disabled:opacity-50"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-5 py-2 rounded-full bg-accent text-white text-xs sm:text-sm font-semibold hover-bg-accent disabled:opacity-50"
+                  >
+                    {submitting ? 'Enviando acceso...' : 'Asignar y Enviar Contraseña Temporal'}
                   </button>
                 </div>
               </form>

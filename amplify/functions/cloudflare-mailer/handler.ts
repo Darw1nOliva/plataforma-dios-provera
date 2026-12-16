@@ -25,6 +25,10 @@ interface CloudflareEmailApiResponse {
   errors?: Array<{ code?: number; message?: string }>;
 }
 
+/**
+ * Envía correos institucionales mediante Cloudflare Email Service (API v4).
+ * Devuelve errores estructurados sin lanzar excepciones no controladas ni exponer secretos.
+ */
 export async function sendCloudflareEmail(payload: SendEmailPayload): Promise<MailerResult> {
   const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
   const apiToken = process.env.CLOUDFLARE_EMAIL_API_TOKEN?.trim();

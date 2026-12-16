@@ -32,6 +32,59 @@ import { MyAccountModal } from './MyAccountModal';
 let configuredOnce = false;
 let cookieStorageBound = false;
 
+const LAST_ACTIVITY_STORAGE_KEY = 'idp_last_activity_v1';
+const STORAGE_WRITE_THROTTLE_MS = 3_000;
+
+interface StoredActivity {
+  userId: string;
+  authTimeMs: number;
+  at: number;
+}
+
+function readStoredActivity(): StoredActivity | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(LAST_ACTIVITY_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredActivity>;
+    if (
+      typeof parsed.userId === 'string' &&
+      typeof parsed.at === 'number' &&
+      Number.isFinite(parsed.at)
+    ) {
+      return {
+        userId: parsed.userId,
+        authTimeMs:
+          typeof parsed.authTimeMs === 'number' && Number.isFinite(parsed.authTimeMs)
+            ? parsed.authTimeMs
+            : 0,
+        at: parsed.at,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredActivity(record: StoredActivity): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(LAST_ACTIVITY_STORAGE_KEY, JSON.stringify(record));
+  } catch {
+    // Ignorar si el navegador restringe localStorage
+  }
+}
+
+function clearStoredActivity(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(LAST_ACTIVITY_STORAGE_KEY);
+  } catch {
+    // Ignorar
+  }
+}
+
 export interface AuthenticatedSession {
   userId: string;
   email: string;
@@ -53,7 +106,7 @@ interface AuthContextValue {
   refreshSession: (forceRefresh?: boolean) => Promise<boolean>;
   openAccountModal: () => void;
   closeAccountModal: () => void;
-  logout: (global?: boolean) => Promise<void>;
+  logout: (global?: boolean, reason?: 'manual' | 'inactivity_timeout') => Promise<void>;
   inactivityWarningSeconds: number | null;
 }
 
@@ -135,7 +188,11 @@ export function AuthProvider({
   const [session, setSession] = useState<AuthenticatedSession | null>(null);
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [inactivityWarningSeconds, setInactivityWarningSeconds] = useState<number | null>(null);
+
   const lastActivityRef = useRef<number>(Date.now());
+  const lastStorageWriteRef = useRef<number>(0);
+  const sessionAuthTimeRef = useRef<number>(0);
+  const logoutInProgressRef = useRef<boolean>(false);
 
   const refreshSession = useCallback(
     async (forceRefresh = false): Promise<boolean> => {
@@ -156,6 +213,9 @@ export function AuthProvider({
         }
 
         const idTokenPayload = idToken.payload;
+        const authTimeSeconds = Number(idTokenPayload?.auth_time ?? 0);
+        const authTimeMs =
+          Number.isFinite(authTimeSeconds) && authTimeSeconds > 0 ? authTimeSeconds * 1000 : 0;
 
         // Lectura tolerante a fallos transitorios de fetchUserAttributes
         let attributes: Partial<Record<string, string>> = {};
@@ -197,7 +257,7 @@ export function AuthProvider({
 
         // Leer perfil ampliado desde DynamoDB (Zero-Trust)
         try {
-          const client = generateClient<Schema>();
+          const client = generateClient<Schema>({ authMode: 'userPool' });
           const { data: profile } = await client.models.UserProfile.get({ userId });
           if (profile) {
             fullName = profile.fullName || fullName;
@@ -235,6 +295,58 @@ export function AuthProvider({
           capabilities,
         });
 
+        // Verificación estricta de inactividad persistente (resiste cierre de pestaña, recargas y suspensión)
+        const now = Date.now();
+        const timeoutMs = permissions.sessionTimeoutMinutes * 60 * 1000;
+        const stored = readStoredActivity();
+
+        let effectiveLastActivity: number;
+        if (stored && stored.userId === userId && stored.at >= authTimeMs) {
+          effectiveLastActivity = stored.at;
+        } else if (authTimeMs > 0) {
+          effectiveLastActivity = authTimeMs;
+        } else {
+          effectiveLastActivity = now;
+        }
+
+        if (now - effectiveLastActivity >= timeoutMs) {
+          clearStoredActivity();
+          try {
+            const auditClient = generateClient<Schema>({ authMode: 'userPool' });
+            await auditClient.mutations.logAuthEvent({
+              action: 'SESSION_INACTIVITY_TIMEOUT',
+              details: `Sesión revocada automáticamente al regresar tras superar ${permissions.sessionTimeoutMinutes} min de inactividad.`,
+            });
+          } catch {
+            // No bloquear el cierre de sesión si falla la bitácora
+          }
+          try {
+            await signOut();
+          } catch {
+            // Ignorar si ya estaba revocada
+          }
+
+          setSession(null);
+          setAccountModalOpen(false);
+          setInactivityWarningSeconds(null);
+
+          if (typeof window !== 'undefined') {
+            window.sessionStorage.removeItem('idp_admin_redirect_guard');
+            if (
+              window.location.pathname.startsWith('/admin') &&
+              !window.location.pathname.startsWith('/admin/login')
+            ) {
+              window.location.assign('/admin/login?reason=inactivity_timeout');
+            }
+          }
+          return false;
+        }
+
+        sessionAuthTimeRef.current = authTimeMs;
+        lastActivityRef.current = now;
+        lastStorageWriteRef.current = now;
+        writeStoredActivity({ userId, authTimeMs, at: now });
+
         setSession({
           userId,
           email,
@@ -248,7 +360,6 @@ export function AuthProvider({
           lastLoginAt,
           webauthnEnabled,
         });
-        lastActivityRef.current = Date.now();
         return true;
       } catch {
         setSession(null);
@@ -276,6 +387,7 @@ export function AuthProvider({
           break;
         case 'signedOut':
         case 'tokenRefresh_failure':
+          clearStoredActivity();
           setSession(null);
           setAccountModalOpen(false);
           setInactivityWarningSeconds(null);
@@ -291,15 +403,27 @@ export function AuthProvider({
   }, [amplifyConfigured, refreshSession]);
 
   const logout = useCallback(
-    async (global = false) => {
+    async (global = false, reason: 'manual' | 'inactivity_timeout' = 'manual') => {
+      if (logoutInProgressRef.current) return;
+      logoutInProgressRef.current = true;
+      clearStoredActivity();
+
       if (amplifyConfigured && session) {
         try {
-          const client = generateClient<Schema>();
+          const client = generateClient<Schema>({ authMode: 'userPool' });
           await client.mutations.logAuthEvent({
-            action: global ? 'LOGOUT_GLOBAL' : 'LOGOUT_LOCAL',
-            details: global
-              ? 'Cierre de sesión global solicitado por el usuario.'
-              : 'Cierre de sesión estándar.',
+            action:
+              reason === 'inactivity_timeout'
+                ? 'SESSION_INACTIVITY_TIMEOUT'
+                : global
+                  ? 'LOGOUT_GLOBAL'
+                  : 'LOGOUT_LOCAL',
+            details:
+              reason === 'inactivity_timeout'
+                ? `Cierre automático tras superar ${session.permissions.sessionTimeoutMinutes} min de inactividad.`
+                : global
+                  ? 'Cierre de sesión global solicitado por el usuario.'
+                  : 'Cierre de sesión estándar.',
           });
         } catch {
           // No bloquear el cierre de sesión si falla el registro de bitácora
@@ -318,26 +442,105 @@ export function AuthProvider({
       setAccountModalOpen(false);
       setSession(null);
       setInactivityWarningSeconds(null);
+      logoutInProgressRef.current = false;
 
       // Navegación limpia para vaciar caché del Router de Next.js tras cerrar sesión
       if (typeof window !== 'undefined') {
         window.sessionStorage.removeItem('idp_admin_redirect_guard');
-        window.location.assign('/admin/login');
+
+        // Si expiró por inactividad mientras el usuario miraba el sitio público (/), no lo sacamos de ahí
+        if (reason === 'inactivity_timeout' && !window.location.pathname.startsWith('/admin')) {
+          return;
+        }
+        if (reason === 'inactivity_timeout' && window.location.pathname.startsWith('/admin/login')) {
+          return;
+        }
+
+        const targetUrl =
+          reason === 'inactivity_timeout'
+            ? '/admin/login?reason=inactivity_timeout'
+            : '/admin/login';
+        window.location.assign(targetUrl);
       }
     },
     [amplifyConfigured, session]
   );
 
-  // Control estricto de inactividad (15 min SA/ADM, 30 min operativos)
+  // Control estricto de inactividad (15 min SA/ADM, 30 min operativos) persistido entre pestañas y suspensión
   useEffect(() => {
     if (!session) return;
 
     const timeoutMs = session.permissions.sessionTimeoutMinutes * 60 * 1000;
     const warningThresholdMs = 60 * 1000; // Avisa 60 segundos antes de cerrar
 
+    const getLatestActivity = (): number => {
+      const stored = readStoredActivity();
+      if (stored && stored.userId === session.userId && stored.at > lastActivityRef.current) {
+        lastActivityRef.current = stored.at;
+      }
+      return lastActivityRef.current;
+    };
+
+    const checkExpiration = (): boolean => {
+      const elapsed = Date.now() - getLatestActivity();
+      const remaining = timeoutMs - elapsed;
+
+      if (remaining <= 0) {
+        void logout(false, 'inactivity_timeout');
+        return true;
+      }
+      if (remaining <= warningThresholdMs) {
+        setInactivityWarningSeconds(Math.ceil(remaining / 1000));
+      } else {
+        setInactivityWarningSeconds(null);
+      }
+      return false;
+    };
+
     const bumpActivity = () => {
-      lastActivityRef.current = Date.now();
+      // CRÍTICO: comprobar primero si ya expiró antes de refrescar el reloj (evita revivir tras suspensión del PC)
+      if (checkExpiration()) return;
+
+      const now = Date.now();
+      lastActivityRef.current = now;
       setInactivityWarningSeconds(null);
+
+      if (now - lastStorageWriteRef.current >= STORAGE_WRITE_THROTTLE_MS) {
+        lastStorageWriteRef.current = now;
+        writeStoredActivity({
+          userId: session.userId,
+          authTimeMs: sessionAuthTimeRef.current,
+          at: now,
+        });
+      }
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        checkExpiration();
+      }
+    };
+
+    const handleStorageSync = (event: StorageEvent) => {
+      if (event.key !== LAST_ACTIVITY_STORAGE_KEY) return;
+      if (event.newValue === null) {
+        // Otra pestaña cerró sesión o expiró
+        setSession(null);
+        setAccountModalOpen(false);
+        setInactivityWarningSeconds(null);
+        if (
+          window.location.pathname.startsWith('/admin') &&
+          !window.location.pathname.startsWith('/admin/login')
+        ) {
+          window.location.assign('/admin/login?reason=inactivity_timeout');
+        }
+        return;
+      }
+      const stored = readStoredActivity();
+      if (stored && stored.userId === session.userId && stored.at > lastActivityRef.current) {
+        lastActivityRef.current = stored.at;
+        setInactivityWarningSeconds(null);
+      }
     };
 
     const events: Array<keyof WindowEventMap> = [
@@ -347,24 +550,22 @@ export function AuthProvider({
       'touchstart',
     ];
     events.forEach((evt) => window.addEventListener(evt, bumpActivity, { passive: true }));
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    window.addEventListener('storage', handleStorageSync);
 
     const interval = window.setInterval(() => {
-      const elapsed = Date.now() - lastActivityRef.current;
-      const remaining = timeoutMs - elapsed;
-
-      if (remaining <= 0) {
+      if (checkExpiration()) {
         window.clearInterval(interval);
-        void logout(false);
-      } else if (remaining <= warningThresholdMs) {
-        setInactivityWarningSeconds(Math.ceil(remaining / 1000));
-      } else {
-        setInactivityWarningSeconds(null);
       }
     }, 5000);
 
     return () => {
       window.clearInterval(interval);
       events.forEach((evt) => window.removeEventListener(evt, bumpActivity));
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      window.removeEventListener('storage', handleStorageSync);
     };
   }, [session, logout]);
 

@@ -11,6 +11,7 @@ import {
   AdminDisableUserCommand,
   AdminEnableUserCommand,
   AdminSetUserMFAPreferenceCommand,
+  AdminSetUserPasswordCommand,
   AdminUserGlobalSignOutCommand,
   ListUsersCommand,
   ListUsersInGroupCommand,
@@ -38,7 +39,7 @@ const ELEVATED_ROLES: readonly BaseRole[] = ['SA', 'ADM'];
 
 const STEP_UP_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutos
 const STEP_UP_MAX_ATTEMPTS = 3;
-const FRESH_AUTH_STANDARD_SECONDS = 300; // 5 minutos para cambios de rol/estado
+const FRESH_AUTH_STANDARD_SECONDS = 300; // 5 minutos para cambios de rol/estado/contraseña
 const FRESH_AUTH_MFA_RESET_SECONDS = 120; // 2 minutos para reseteo MFA asistido
 
 /**
@@ -84,6 +85,7 @@ interface TargetCognitoUser {
   email: string;
   fullName: string;
   enabled: boolean;
+  userStatus: string;
   groups: string[];
   baseRole: BaseRole;
 }
@@ -123,6 +125,28 @@ function isValidEmail(value: string): boolean {
 
 function isValidIsoDate(value: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(value);
+}
+
+function validateTemporaryPasswordPolicy(pwd: string): string | null {
+  if (pwd.length < 12 || pwd.length > 64) {
+    return 'La contraseña temporal debe tener entre 12 y 64 caracteres.';
+  }
+  if (pwd.trim() !== pwd || /\s/.test(pwd)) {
+    return 'La contraseña temporal no puede contener espacios.';
+  }
+  if (!/[A-Z]/.test(pwd)) {
+    return 'La contraseña temporal debe incluir al menos una letra mayúscula (A-Z).';
+  }
+  if (!/[a-z]/.test(pwd)) {
+    return 'La contraseña temporal debe incluir al menos una letra minúscula (a-z).';
+  }
+  if (!/\d/.test(pwd)) {
+    return 'La contraseña temporal debe incluir al menos un número (0-9).';
+  }
+  if (!/[^A-Za-z0-9]/.test(pwd)) {
+    return 'La contraseña temporal debe incluir al menos un símbolo (!@#$%^&*).';
+  }
+  return null;
 }
 
 function generateStrongTemporaryPassword(): string {
@@ -172,10 +196,6 @@ function verifySecretCode(code: string, storedHash: string): boolean {
 
 /**
  * Matriz de Roles v2.0 + Segregación de Funciones (SoD) en servidor.
- * - SA: nunca crea borradores financieros (todas las capacidades departamentales en false).
- * - ADM / AUD / MIEM: sus permisos provienen de su rol base, no de capacidades departamentales.
- * - LIDER: valida/publica finanzas (SoD: canFinance siempre false), puede usar canMedia / canGeneralTreasury.
- * - OP: actúa estrictamente según las 4 capacidades transversales.
  */
 function sanitizeCapabilitiesForRole(
   baseRole: BaseRole,
@@ -212,7 +232,6 @@ function sanitizeCapabilitiesForRole(
 
 function assertHierarchyAllowed(actorRole: 'SA' | 'ADM', targetRole: BaseRole): boolean {
   if (actorRole === 'SA') return true;
-  // ADM solo puede gestionar LIDER, OP, AUD y MIEM (jamás SA ni ADM)
   return !(ELEVATED_ROLES as readonly string[]).includes(targetRole);
 }
 
@@ -275,7 +294,6 @@ async function resolveActor(
   let email = String(identity.claims?.email ?? '');
   let fullName = String(identity.claims?.name ?? 'Administrador');
 
-  // Verificar directamente en Cognito que el actor siga habilitado y recuperar correo/nombre canónicos
   const listRes = await cognito.send(
     new ListUsersCommand({
       UserPoolId: USER_POOL_ID,
@@ -355,6 +373,7 @@ async function resolveTargetUser(targetUserId: string): Promise<TargetCognitoUse
     email,
     fullName,
     enabled: getRes.Enabled !== false,
+    userStatus: getRes.UserStatus ?? 'UNKNOWN',
     groups,
     baseRole: resolvedRole,
   };
@@ -382,12 +401,6 @@ async function countEnabledSuperAdmins(): Promise<number> {
   return count;
 }
 
-/**
- * Verificación Step-Up Auth en servidor (Zero Trust):
- * Acepta:
- * 1) Código Step-Up de 6 dígitos emitido para el actor, acción y objetivo (scrypt + TTL 5 min + quemado atómico), O
- * 2) Sesión Cognito SRP+TOTP fresca (auth_time dentro de maxFreshSeconds), si no se exige código explícito.
- */
 async function verifyStepUpAuth(params: {
   actor: ActorContext;
   action: string;
@@ -398,7 +411,6 @@ async function verifyStepUpAuth(params: {
   const { actor, action, targetUserId, stepUpCode, maxFreshSeconds } = params;
   const cleanCode = (stepUpCode ?? '').replace(/\D/g, '');
 
-  // Ruta 1: Validación por código Step-Up de 6 dígitos enviado al correo institucional del actor
   if (cleanCode.length > 0) {
     if (cleanCode.length !== 6) {
       return {
@@ -491,7 +503,6 @@ async function verifyStepUpAuth(params: {
       };
     }
 
-    // Quemado atómico del código Step-Up (previene reutilización concurrente)
     try {
       await ddb.send(
         new UpdateCommand({
@@ -521,7 +532,6 @@ async function verifyStepUpAuth(params: {
     return { ok: true, method: 'SRP+TOTP+STEP_UP_OTP' };
   }
 
-  // Ruta 2: Sesión Cognito SRP+TOTP recién autenticada dentro de la ventana estricta
   const nowSeconds = Math.floor(Date.now() / 1000);
   if (actor.authTimeSeconds > 0 && nowSeconds - actor.authTimeSeconds <= maxFreshSeconds) {
     return { ok: true, method: 'SRP+TOTP_FRESH' };
@@ -532,6 +542,134 @@ async function verifyStepUpAuth(params: {
     method: 'STEP_UP_REQUIRED',
     errorMessage:
       'Se requiere verificación Step-Up para esta acción crítica. Solicita un código de 6 dígitos a tu correo institucional o vuelve a iniciar sesión con tu autenticador TOTP.',
+  };
+}
+
+/**
+ * Envío híbrido de invitación / contraseña temporal:
+ * 1) Intenta correo institucional en español vía Cloudflare Email Service.
+ * 2) Si Cloudflare rechaza el destinatario/envío, usa respaldo automático AWS Cognito (RESEND).
+ */
+async function deliverTemporaryCredentialEmail(params: {
+  email: string;
+  fullName: string;
+  baseRole: BaseRole;
+  departmentId?: string;
+  temporaryPassword: string;
+  cognitoUsername: string;
+  actor: ActorContext;
+  isPasswordReset: boolean;
+}): Promise<{
+  mailSent: boolean;
+  mailProvider: 'CLOUDFLARE' | 'COGNITO_FALLBACK' | 'NONE';
+  mailErrorCode?: number;
+  deliveryAudit: string;
+}> {
+  const {
+    email,
+    fullName,
+    baseRole,
+    departmentId,
+    temporaryPassword,
+    cognitoUsername,
+    actor,
+    isPasswordReset,
+  } = params;
+
+  let mailSent = false;
+  let mailProvider: 'CLOUDFLARE' | 'COGNITO_FALLBACK' | 'NONE' = 'NONE';
+  let mailErrorCode: number | undefined;
+  let mailErrorAudit = '';
+
+  try {
+    const loginUrl = `${APP_BASE_URL}/admin/login`;
+    const subject = isPasswordReset
+      ? 'Nueva Contraseña Temporal de Acceso — Iglesia Dios Proveerá'
+      : 'Bienvenido a la Plataforma Institucional — Iglesia Dios Proveerá';
+    const headline = isPasswordReset
+      ? 'Restablecimiento de Contraseña Temporal'
+      : 'Iglesia Dios Proveerá — Acceso Institucional';
+    const introText = isPasswordReset
+      ? `Se ha generado una nueva contraseña temporal para tu cuenta institucional (${baseRole}).`
+      : `Se ha creado tu cuenta en la plataforma administrativa con el rol asignado ${baseRole}${departmentId ? ` (Ministerio/Depto: ${departmentId})` : ''}.`;
+
+    const mailRes = await sendCloudflareEmail({
+      to: email,
+      subject,
+      text: `Hola ${fullName}. ${introText} Ingresa en ${loginUrl} con tu correo (${email}) y tu contraseña temporal (vigente 3 días): ${temporaryPassword}. Al entrar deberás definir una contraseña nueva de al menos 12 caracteres y validar tu app autenticadora MFA TOTP.`,
+      html: `
+        <div style="font-family:sans-serif;max-width:580px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;">
+          <h2 style="color:#B61F2B;margin-top:0;">${escapeHtml(headline)}</h2>
+          <p>Hola <strong>${escapeHtml(fullName)}</strong>,</p>
+          <p>${escapeHtml(introText)}</p>
+          <div style="background:#f9f6f1;border:1px solid #e6dfd5;border-radius:10px;padding:16px;margin:18px 0;">
+            <p style="margin:0 0 8px;"><strong>Usuario:</strong> ${escapeHtml(email)}</p>
+            <p style="margin:0 0 8px;"><strong>Contraseña temporal (válida 3 días):</strong></p>
+            <div style="font-family:monospace;font-size:18px;font-weight:700;background:#181414;color:#FAF6F0;padding:10px 14px;border-radius:8px;letter-spacing:1px;">
+              ${escapeHtml(temporaryPassword)}
+            </div>
+          </div>
+          <p><strong>Pasos obligatorios al ingresar:</strong></p>
+          <ol style="padding-left:20px;line-height:1.6;">
+            <li>Ingresa en <a href="${escapeHtml(loginUrl)}" style="color:#B61F2B;">${escapeHtml(loginUrl)}</a>.</li>
+            <li>Define tu contraseña definitiva (mínimo 12 caracteres: mayúscula, minúscula, número y símbolo).</li>
+            <li>Completa la verificación o vinculación de tu app autenticadora (MFA TOTP).</li>
+          </ol>
+          <p style="font-size:12px;color:#666;margin-top:20px;">Gestionado por ${escapeHtml(actor.fullName)} (${escapeHtml(actor.role)}) el ${escapeHtml(formatHondurasNow())} (Hora Honduras).</p>
+        </div>
+      `,
+    });
+
+    if (mailRes.ok) {
+      mailSent = true;
+      mailProvider = 'CLOUDFLARE';
+    } else {
+      mailErrorCode = mailRes.errorCode;
+      mailErrorAudit = formatMailErrorForAudit(mailRes);
+      console.warn('[USER_ADMIN_MAIL_REJECTED]', {
+        action: isPasswordReset ? 'USER_PASSWORD_RESET' : 'USER_CREATED',
+        errorCode: mailRes.errorCode,
+        errorMessage: mailRes.errorMessage,
+      });
+    }
+  } catch (mailErr) {
+    mailErrorAudit = mailErr instanceof Error ? mailErr.message.slice(0, 160) : 'excepción';
+    console.warn('[USER_ADMIN_MAIL_WARNING] Error enviando correo:', mailErrorAudit);
+  }
+
+  let cognitoFallbackError = '';
+  if (!mailSent) {
+    try {
+      await cognito.send(
+        new AdminCreateUserCommand({
+          UserPoolId: USER_POOL_ID,
+          Username: cognitoUsername,
+          TemporaryPassword: temporaryPassword,
+          MessageAction: 'RESEND',
+          DesiredDeliveryMediums: ['EMAIL'],
+        })
+      );
+      mailSent = true;
+      mailProvider = 'COGNITO_FALLBACK';
+    } catch (fallbackErr) {
+      cognitoFallbackError =
+        fallbackErr instanceof Error ? fallbackErr.message.slice(0, 140) : 'error Cognito RESEND';
+      console.error('[USER_ADMIN_COGNITO_FALLBACK_ERROR]', { error: cognitoFallbackError });
+    }
+  }
+
+  const deliveryAudit =
+    mailProvider === 'CLOUDFLARE'
+      ? 'ENVIADO (Cloudflare)'
+      : mailProvider === 'COGNITO_FALLBACK'
+        ? `ENVIADO (Respaldo AWS Cognito; Cloudflare falló: ${mailErrorAudit || 'sin detalle'})`
+        : `PENDIENTE (Cloudflare: ${mailErrorAudit || 'sin detalle'}; Cognito: ${cognitoFallbackError || 'sin detalle'})`;
+
+  return {
+    mailSent,
+    mailProvider,
+    mailErrorCode,
+    deliveryAudit,
   };
 }
 
@@ -556,7 +694,13 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     const action = String(event.arguments?.action ?? '').trim().toUpperCase();
     const targetUserId = String(event.arguments?.targetUserId ?? '').trim();
 
-    const allowedActions = ['CREATE_ELEVATED_USER', 'UPDATE_USER', 'SET_USER_STATUS', 'MFA_RESET'];
+    const allowedActions = [
+      'CREATE_ELEVATED_USER',
+      'UPDATE_USER',
+      'SET_USER_STATUS',
+      'MFA_RESET',
+      'SET_USER_PASSWORD',
+    ];
     if (!allowedActions.includes(action)) {
       return {
         ok: false,
@@ -604,6 +748,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       UPDATE_USER: 'Modificación de rol o permisos de usuario',
       SET_USER_STATUS: 'Activación o suspensión de cuenta de usuario',
       MFA_RESET: 'Restablecimiento asistido de MFA TOTP',
+      SET_USER_PASSWORD: 'Reenvío de invitación / restablecimiento de contraseña temporal',
     };
 
     const mailRes = await sendCloudflareEmail({
@@ -665,6 +810,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     const fullName = String(event.arguments?.fullName ?? '').trim();
     const rawRole = String(event.arguments?.baseRole ?? '').trim().toUpperCase();
     const rawDept = String(event.arguments?.departmentId ?? '').trim();
+    const customTempPassword = String(event.arguments?.temporaryPassword ?? '');
     const rawAuditExpiry = String(event.arguments?.auditExpiryDate ?? '').trim();
     const stepUpCode = String(event.arguments?.stepUpCode ?? '').trim();
 
@@ -678,9 +824,15 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       return { ok: false, message: 'El rol base seleccionado no es válido en la Matriz v2.0.' };
     }
 
+    if (customTempPassword.length > 0) {
+      const pwdPolicyErr = validateTemporaryPasswordPolicy(customTempPassword);
+      if (pwdPolicyErr) {
+        return { ok: false, message: pwdPolicyErr };
+      }
+    }
+
     const baseRole: BaseRole = rawRole;
 
-    // Jerarquía estricta: ADM no puede crear SA ni ADM
     if (!assertHierarchyAllowed(actor.role, baseRole)) {
       await writeAuditLog({
         actorUserId: actor.userId,
@@ -699,7 +851,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       };
     }
 
-    // Departamento obligatorio para LIDER y OP
     const requiresDepartment = baseRole === 'LIDER' || baseRole === 'OP';
     if (requiresDepartment && rawDept.length < 2) {
       return {
@@ -709,7 +860,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     }
     const departmentId = requiresDepartment ? rawDept.slice(0, 80) : undefined;
 
-    // Vigencia opcional solo para AUD
     let auditExpiryDate: string | undefined;
     if (baseRole === 'AUD' && rawAuditExpiry) {
       if (!isValidIsoDate(rawAuditExpiry)) {
@@ -718,7 +868,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       auditExpiryDate = rawAuditExpiry;
     }
 
-    // Step-Up Auth obligatorio si se crea cuenta elevada (SA o ADM)
     let authMethod = 'SRP+TOTP';
     if ((ELEVATED_ROLES as readonly string[]).includes(baseRole)) {
       const stepUp = await verifyStepUpAuth({
@@ -752,7 +901,8 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       canGeneralTreasury: event.arguments?.canGeneralTreasury,
     });
 
-    const temporaryPassword = generateStrongTemporaryPassword();
+    const temporaryPassword =
+      customTempPassword.length > 0 ? customTempPassword : generateStrongTemporaryPassword();
 
     let createdUserId = '';
     let cognitoUsername = '';
@@ -840,85 +990,16 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    // 1. Intentar invitación institucional en español vía Cloudflare Email Service
-    let mailSent = false;
-    let mailProvider: 'CLOUDFLARE' | 'COGNITO_FALLBACK' | 'NONE' = 'NONE';
-    let mailErrorCode: number | undefined;
-    let mailErrorAudit = '';
-    try {
-      const loginUrl = `${APP_BASE_URL}/admin/login`;
-      const mailRes = await sendCloudflareEmail({
-        to: email,
-        subject: 'Bienvenido a la Plataforma Institucional — Iglesia Dios Proveerá',
-        text: `Hola ${fullName}. Se creó tu acceso institucional con rol ${baseRole}. Ingresa en ${loginUrl} con tu correo (${email}) y tu contraseña temporal (vigente 3 días): ${temporaryPassword}. Al entrar deberás definir una contraseña nueva de al menos 12 caracteres y activar tu app autenticadora MFA TOTP.`,
-        html: `
-          <div style="font-family:sans-serif;max-width:580px;margin:0 auto;padding:24px;border:1px solid #e5e7eb;border-radius:12px;">
-            <h2 style="color:#B61F2B;margin-top:0;">Iglesia Dios Proveerá — Acceso Institucional</h2>
-            <p>Hola <strong>${escapeHtml(fullName)}</strong>,</p>
-            <p>Se ha creado tu cuenta en la plataforma administrativa con el rol asignado <strong>${escapeHtml(baseRole)}</strong>${departmentId ? ` (Ministerio/Depto: <strong>${escapeHtml(departmentId)}</strong>)` : ''}.</p>
-            <div style="background:#f9f6f1;border:1px solid #e6dfd5;border-radius:10px;padding:16px;margin:18px 0;">
-              <p style="margin:0 0 8px;"><strong>Usuario:</strong> ${escapeHtml(email)}</p>
-              <p style="margin:0 0 8px;"><strong>Contraseña temporal (válida 3 días):</strong></p>
-              <div style="font-family:monospace;font-size:18px;font-weight:700;background:#181414;color:#FAF6F0;padding:10px 14px;border-radius:8px;letter-spacing:1px;">
-                ${escapeHtml(temporaryPassword)}
-              </div>
-            </div>
-            <p><strong>Pasos obligatorios en tu primer ingreso:</strong></p>
-            <ol style="padding-left:20px;line-height:1.6;">
-              <li>Ingresa en <a href="${escapeHtml(loginUrl)}" style="color:#B61F2B;">${escapeHtml(loginUrl)}</a>.</li>
-              <li>Define tu contraseña definitiva (mínimo 12 caracteres: mayúscula, minúscula, número y símbolo).</li>
-              <li>Vincula tu app autenticadora (Google Authenticator, Microsoft Authenticator o Authy) escaneando el código QR.</li>
-              <li>Guarda en un lugar seguro tus 8 códigos de respaldo de un solo uso.</li>
-            </ol>
-            <p style="font-size:12px;color:#666;margin-top:20px;">Cuenta creada por ${escapeHtml(actor.fullName)} (${escapeHtml(actor.role)}) el ${escapeHtml(formatHondurasNow())} (Hora Honduras).</p>
-          </div>
-        `,
-      });
-      if (mailRes.ok) {
-        mailSent = true;
-        mailProvider = 'CLOUDFLARE';
-      } else {
-        mailErrorCode = mailRes.errorCode;
-        mailErrorAudit = formatMailErrorForAudit(mailRes);
-        console.warn('[USER_ADMIN_MAIL_REJECTED]', {
-          action: 'USER_CREATED',
-          errorCode: mailRes.errorCode,
-          errorMessage: mailRes.errorMessage,
-        });
-      }
-    } catch (mailErr) {
-      mailErrorAudit = mailErr instanceof Error ? mailErr.message.slice(0, 160) : 'excepción';
-      console.warn('[USER_ADMIN_MAIL_WARNING] Error enviando bienvenida:', mailErrorAudit);
-    }
-
-    // 2. Respaldo automático con Amazon Cognito (no-reply@verificationemail.com) si Cloudflare falla
-    let cognitoFallbackError = '';
-    if (!mailSent) {
-      try {
-        await cognito.send(
-          new AdminCreateUserCommand({
-            UserPoolId: USER_POOL_ID,
-            Username: cognitoUsername,
-            TemporaryPassword: temporaryPassword,
-            MessageAction: 'RESEND',
-            DesiredDeliveryMediums: ['EMAIL'],
-          })
-        );
-        mailSent = true;
-        mailProvider = 'COGNITO_FALLBACK';
-      } catch (fallbackErr) {
-        cognitoFallbackError =
-          fallbackErr instanceof Error ? fallbackErr.message.slice(0, 140) : 'error Cognito RESEND';
-        console.error('[USER_ADMIN_COGNITO_FALLBACK_ERROR]', { error: cognitoFallbackError });
-      }
-    }
-
-    const deliveryAudit =
-      mailProvider === 'CLOUDFLARE'
-        ? 'ENVIADO (Cloudflare)'
-        : mailProvider === 'COGNITO_FALLBACK'
-          ? `ENVIADO (Respaldo AWS Cognito; Cloudflare falló: ${mailErrorAudit || 'sin detalle'})`
-          : `PENDIENTE (Cloudflare: ${mailErrorAudit || 'sin detalle'}; Cognito: ${cognitoFallbackError || 'sin detalle'})`;
+    const delivery = await deliverTemporaryCredentialEmail({
+      email,
+      fullName,
+      baseRole,
+      departmentId,
+      temporaryPassword,
+      cognitoUsername,
+      actor,
+      isPasswordReset: false,
+    });
 
     await writeAuditLog({
       actorUserId: actor.userId,
@@ -929,20 +1010,20 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       method: authMethod,
       outcome: 'SUCCESS',
       ipAddress: actor.sourceIp,
-      details: `Cuenta creada para ${email} con rol ${baseRole}${departmentId ? ` (depto: ${departmentId})` : ''}. Correo bienvenida: ${deliveryAudit}.`,
+      details: `Cuenta creada para ${email} con rol ${baseRole}${departmentId ? ` (depto: ${departmentId})` : ''}. Correo bienvenida: ${delivery.deliveryAudit}.`,
     });
 
     let responseMessage = '';
-    if (mailProvider === 'CLOUDFLARE') {
+    if (delivery.mailProvider === 'CLOUDFLARE') {
       responseMessage = `Usuario ${fullName} creado y correo de acceso temporal enviado a ${email} desde notificaciones@addiosproveera.org.`;
-    } else if (mailProvider === 'COGNITO_FALLBACK') {
-      responseMessage = `Usuario ${fullName} creado. Cloudflare no pudo enviar el correo, pero AWS Cognito envió automáticamente la contraseña temporal a ${email} (no-reply@verificationemail.com).`;
+    } else if (delivery.mailProvider === 'COGNITO_FALLBACK') {
+      responseMessage = `Usuario ${fullName} creado. AWS Cognito envió automáticamente la contraseña temporal a ${email} (no-reply@verificationemail.com).`;
     } else {
       const mailFailureHint =
-        mailErrorCode === 10208
-          ? ' Cloudflare (plan Free) exige verificar ese correo en Destination Addresses.'
-          : ' Revisa el detalle técnico en la Bitácora de Seguridad.';
-      responseMessage = `Usuario ${fullName} creado, pero no se pudo enviar el correo de bienvenida.${mailFailureHint}`;
+        delivery.mailErrorCode === 10208
+          ? ' Puedes copiar la contraseña temporal abajo para entregarla personalmente.'
+          : ' Puedes copiar la contraseña temporal abajo o reenviarla luego desde su tarjeta.';
+      responseMessage = `Usuario ${fullName} creado, pero no se pudo entregar el correo automáticamente.${mailFailureHint}`;
     }
 
     return {
@@ -950,7 +1031,8 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       userId: createdUserId,
       email,
       baseRole,
-      mailSent,
+      mailSent: delivery.mailSent,
+      temporaryPassword,
       message: responseMessage,
     };
   }
@@ -983,7 +1065,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       return { ok: false, message: 'No se encontró la cuenta seleccionada en Amazon Cognito.' };
     }
 
-    // Jerarquía estricta sobre rol actual y rol destino
     if (!assertHierarchyAllowed(actor.role, target.baseRole) || !assertHierarchyAllowed(actor.role, nextRole)) {
       await writeAuditLog({
         actorUserId: actor.userId,
@@ -1004,7 +1085,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
 
     const roleChanged = target.baseRole !== nextRole;
 
-    // Prohibir auto-cambio de rol propio
     if (target.userId === actor.userId && roleChanged) {
       return {
         ok: false,
@@ -1012,7 +1092,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       };
     }
 
-    // Proteger al último SA activo
     if (target.baseRole === 'SA' && nextRole !== 'SA') {
       const saCount = await countEnabledSuperAdmins();
       if (saCount <= 1) {
@@ -1040,7 +1119,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       auditExpiryDate = rawAuditExpiry;
     }
 
-    // Step-Up Auth obligatorio si cambia el rol o si la cuenta es SA/ADM
     const needsStepUp =
       roleChanged ||
       (ELEVATED_ROLES as readonly string[]).includes(target.baseRole) ||
@@ -1079,7 +1157,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       canGeneralTreasury: event.arguments?.canGeneralTreasury,
     });
 
-    // 1. Actualizar nombre en Cognito si cambió
     if (fullName !== target.fullName) {
       await cognito.send(
         new AdminUpdateUserAttributesCommand({
@@ -1090,7 +1167,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       );
     }
 
-    // 2. Sincronizar grupo único en Cognito si cambió el rol base
     if (roleChanged) {
       for (const oldGroup of target.groups) {
         if (oldGroup !== nextRole) {
@@ -1112,7 +1188,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
           })
         );
       }
-      // Forzar renovación de tokens al cambiar privilegios
       await cognito.send(
         new AdminUserGlobalSignOutCommand({
           UserPoolId: USER_POOL_ID,
@@ -1121,7 +1196,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       );
     }
 
-    // 3. Sincronizar UserProfile en DynamoDB
     const now = new Date().toISOString();
     const setClauses = [
       'fullName = :fullName',
@@ -1331,7 +1405,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       );
     }
 
-    // Determinar estado coherente al reactivar (ACTIVE vs FIRST_LOGIN)
     let nextStatus: 'ACTIVE' | 'FIRST_LOGIN' | 'DISABLED' = 'DISABLED';
     if (enabled) {
       const currentProfile = await ddb.send(
@@ -1463,7 +1536,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       };
     }
 
-    // Step-Up Auth estricto (código Step-Up de 6 dígitos o sesión TOTP < 2 min)
     const stepUp = await verifyStepUpAuth({
       actor,
       action: 'MFA_RESET',
@@ -1486,7 +1558,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       return { ok: false, message: stepUp.errorMessage ?? 'Se requiere verificación Step-Up.' };
     }
 
-    // 1. Desactivar TOTP en Cognito (al ser MFA REQUIRED, Cognito exigirá enrolar nuevo QR en el próximo login)
     await cognito.send(
       new AdminSetUserMFAPreferenceCommand({
         UserPoolId: USER_POOL_ID,
@@ -1498,7 +1569,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    // 2. Revocar todas las sesiones activas
     await cognito.send(
       new AdminUserGlobalSignOutCommand({
         UserPoolId: USER_POOL_ID,
@@ -1506,7 +1576,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    // 3. Invalidar códigos de respaldo previos y limpiar mfaConfiguredAt
     const now = new Date().toISOString();
     await ddb.send(
       new UpdateCommand({
@@ -1527,7 +1596,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    // 4. Alerta obligatoria por Cloudflare Email al usuario afectado
     let mailSent = false;
     let mailErrorAudit = '';
     try {
@@ -1584,6 +1652,161 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       message: mailSent
         ? `MFA restablecido para ${target.fullName}. Se cerraron sus sesiones y se envió alerta de seguridad a ${target.email}.`
         : `MFA restablecido para ${target.fullName} y sesiones cerradas (aviso: Cloudflare rechazó el correo de alerta; revisa la Bitácora).`,
+    };
+  }
+
+  // =========================================================================
+  // 6. REENVIAR INVITACIÓN / RESTABLECER CONTRASEÑA TEMPORAL DESDE PANEL
+  // =========================================================================
+  if (fieldName === 'adminResetUserPassword') {
+    const targetUserId = String(event.arguments?.targetUserId ?? '').trim();
+    const customTempPassword = String(event.arguments?.temporaryPassword ?? '');
+    const reason = String(event.arguments?.reason ?? '').trim();
+    const stepUpCode = String(event.arguments?.stepUpCode ?? '').trim();
+
+    if (!targetUserId) {
+      return { ok: false, message: 'Usuario objetivo inválido.' };
+    }
+
+    if (customTempPassword.length > 0) {
+      const pwdPolicyErr = validateTemporaryPasswordPolicy(customTempPassword);
+      if (pwdPolicyErr) {
+        return { ok: false, message: pwdPolicyErr };
+      }
+    }
+
+    const target = await resolveTargetUser(targetUserId);
+    if (!target) {
+      return { ok: false, message: 'No se encontró la cuenta seleccionada en Amazon Cognito.' };
+    }
+
+    if (target.userId === actor.userId) {
+      return {
+        ok: false,
+        message: 'Para cambiar tu propia contraseña utiliza el botón «Mi Cuenta y Seguridad».',
+      };
+    }
+
+    if (!assertHierarchyAllowed(actor.role, target.baseRole)) {
+      await writeAuditLog({
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'USER_PASSWORD_RESET_DENIED',
+        targetResource: `UserProfile:${target.userId}`,
+        method: 'SRP+TOTP',
+        outcome: 'REJECTED',
+        ipAddress: actor.sourceIp,
+        details: `Intento de ${actor.role} de restablecer contraseña temporal de ${target.email} (${target.baseRole}).`,
+      });
+      return {
+        ok: false,
+        message: 'No tienes autorización jerárquica para restablecer la contraseña de esta cuenta.',
+      };
+    }
+
+    const stepUp = await verifyStepUpAuth({
+      actor,
+      action: 'SET_USER_PASSWORD',
+      targetUserId: target.userId,
+      stepUpCode,
+      maxFreshSeconds: FRESH_AUTH_STANDARD_SECONDS,
+    });
+    if (!stepUp.ok) {
+      await writeAuditLog({
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        actorRole: actor.role,
+        action: 'USER_PASSWORD_RESET_STEP_UP_REJECTED',
+        targetResource: `UserProfile:${target.userId}`,
+        method: stepUp.method,
+        outcome: 'REJECTED',
+        ipAddress: actor.sourceIp,
+        details: stepUp.errorMessage ?? 'Step-Up rechazado al restablecer contraseña temporal.',
+      });
+      return { ok: false, message: stepUp.errorMessage ?? 'Se requiere verificación Step-Up.' };
+    }
+
+    const temporaryPassword =
+      customTempPassword.length > 0 ? customTempPassword : generateStrongTemporaryPassword();
+
+    // Fija la contraseña temporal en Cognito (estado FORCE_CHANGE_PASSWORD, válida 3 días)
+    await cognito.send(
+      new AdminSetUserPasswordCommand({
+        UserPoolId: USER_POOL_ID,
+        Username: target.username,
+        Password: temporaryPassword,
+        Permanent: false,
+      })
+    );
+
+    // Revoca sesiones activas previas por seguridad
+    await cognito.send(
+      new AdminUserGlobalSignOutCommand({
+        UserPoolId: USER_POOL_ID,
+        Username: target.username,
+      })
+    );
+
+    const now = new Date().toISOString();
+    const nextStatus = target.enabled ? 'FIRST_LOGIN' : 'DISABLED';
+    await ddb.send(
+      new UpdateCommand({
+        TableName: USER_PROFILE_TABLE,
+        Key: { userId: target.userId },
+        UpdateExpression:
+          'SET #st = :status, updatedAt = :now, createdAt = if_not_exists(createdAt, :now), email = if_not_exists(email, :email), fullName = if_not_exists(fullName, :fullName), baseRole = if_not_exists(baseRole, :role), #tn = if_not_exists(#tn, :tn)',
+        ExpressionAttributeNames: { '#st': 'status', '#tn': '__typename' },
+        ExpressionAttributeValues: {
+          ':status': nextStatus,
+          ':now': now,
+          ':email': target.email,
+          ':fullName': target.fullName,
+          ':role': target.baseRole,
+          ':tn': 'UserProfile',
+        },
+      })
+    );
+
+    const delivery = await deliverTemporaryCredentialEmail({
+      email: target.email,
+      fullName: target.fullName,
+      baseRole: target.baseRole,
+      temporaryPassword,
+      cognitoUsername: target.username,
+      actor,
+      isPasswordReset: true,
+    });
+
+    await writeAuditLog({
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      actorRole: actor.role,
+      action: 'USER_PASSWORD_RESET',
+      targetResource: `UserProfile:${target.userId}`,
+      method: stepUp.method,
+      outcome: 'SUCCESS',
+      ipAddress: actor.sourceIp,
+      details: `Contraseña temporal restablecida para ${target.email} (estado previo: ${target.userStatus}). Correo: ${delivery.deliveryAudit}.${reason ? ` Motivo: ${reason}` : ''}`,
+    });
+
+    let responseMessage = '';
+    if (delivery.mailProvider === 'CLOUDFLARE') {
+      responseMessage = `Nueva contraseña temporal asignada y enviada a ${target.email} desde notificaciones@addiosproveera.org.`;
+    } else if (delivery.mailProvider === 'COGNITO_FALLBACK') {
+      responseMessage = `Nueva contraseña temporal asignada y enviada a ${target.email} mediante AWS Cognito (no-reply@verificationemail.com).`;
+    } else {
+      responseMessage = `Nueva contraseña temporal asignada para ${target.fullName}, pero no se pudo enviar por correo. Cópiala abajo para entregarla personalmente.`;
+    }
+
+    return {
+      ok: true,
+      userId: target.userId,
+      email: target.email,
+      baseRole: target.baseRole,
+      mailSent: delivery.mailSent,
+      temporaryPassword,
+      message: responseMessage,
     };
   }
 

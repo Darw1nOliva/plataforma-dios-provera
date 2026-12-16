@@ -208,7 +208,7 @@ function AdminLoginContent() {
       }
     }
 
-    const client = generateClient<Schema>();
+    const client = generateClient<Schema>({ authMode: 'userPool' });
 
     try {
       await client.mutations.logAuthEvent({
@@ -580,6 +580,20 @@ function AdminLoginContent() {
             )}
           </h1>
         </div>
+
+        {/* Aviso cuando la sesión se cerró por inactividad */}
+        {redirectReason === 'inactivity_timeout' &&
+          step === 'CREDENTIALS' &&
+          !errorMsg &&
+          !infoMsg && (
+            <div className="rounded-2xl p-3.5 bg-amber-500/10 border border-amber-500/40 text-xs text-amber-300 [[data-theme=light]_&]:text-amber-800 flex items-start gap-2.5">
+              <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>
+                Por seguridad, tu sesión anterior se cerró automáticamente por inactividad (15 min
+                para SA/ADM, 30 min para otros roles). Inicia sesión nuevamente para continuar.
+              </span>
+            </div>
+          )}
 
         {/* Alertas */}
         {errorMsg && (
