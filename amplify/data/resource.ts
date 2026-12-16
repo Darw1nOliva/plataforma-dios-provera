@@ -69,7 +69,9 @@ const schema = a.schema({
       customMotto: a.string(),
       welcomeTitle: a.string(),
       welcomePhrase: a.string(),
-      accentColor: a.enum(['GOLD', 'BLUE', 'CRIMSON']),
+      accentColor: a.enum(['GOLD', 'BLUE', 'CRIMSON', 'EMERALD', 'PURPLE', 'OCHRE']),
+      churchNameFont: a.enum(['DEFAULT', 'DANCING_SCRIPT', 'GREAT_VIBES', 'CAVEAT']),
+      appFont: a.enum(['DEFAULT', 'MERRIWEATHER', 'OPEN_SANS', 'INTER', 'LIBRE_BASKERVILLE']),
 
       // 2.3 Quiénes Somos (Visión, Misión e Historia)
       aboutSubtitle: a.string(),
@@ -103,6 +105,7 @@ const schema = a.schema({
     })
     .identifier(['settingKey'])
     .authorization((allow) => [
+      allow.publicApiKey().to(['read']),
       allow.guest().to(['read']),
       allow.authenticated().to(['read']),
       allow.groups(['SA', 'ADM']).to(['create', 'update']),
@@ -120,6 +123,7 @@ const schema = a.schema({
       updatedBy: a.string(),
     })
     .authorization((allow) => [
+      allow.publicApiKey().to(['read']),
       allow.guest().to(['read']),
       allow.authenticated().to(['read']),
       allow.groups(['SA', 'ADM']).to(['create', 'update', 'delete']),
@@ -139,6 +143,7 @@ const schema = a.schema({
       updatedBy: a.string(),
     })
     .authorization((allow) => [
+      allow.publicApiKey().to(['read']),
       allow.guest().to(['read']),
       allow.authenticated().to(['read']),
       allow.groups(['SA', 'ADM']).to(['create', 'update', 'delete']),
@@ -158,6 +163,7 @@ const schema = a.schema({
       updatedBy: a.string(),
     })
     .authorization((allow) => [
+      allow.publicApiKey().to(['read']),
       allow.guest().to(['read']),
       allow.authenticated().to(['read']),
       allow.groups(['SA', 'ADM']).to(['create', 'update']),
@@ -200,6 +206,7 @@ const schema = a.schema({
       publishedAt: a.datetime().required(),
     })
     .authorization((allow) => [
+      allow.publicApiKey().to(['read']),
       allow.guest().to(['read']),
       allow.authenticated().to(['read']),
     ]),

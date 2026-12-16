@@ -170,8 +170,16 @@ export default function AdminAuditLogPage() {
     }
   }, [canView]);
 
-  useEffect(() => {
-    void loadLogs();
+    useEffect(() => {
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        void loadLogs();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [loadLogs]);
 
   const distinctActions = useMemo(() => {

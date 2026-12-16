@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import Link from 'next/link';
 import {
   Users,
   UserPlus,
@@ -23,6 +22,7 @@ import {
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
 import {
   BASE_ROLE_META,
   canManageTargetRole,
@@ -49,6 +49,12 @@ interface UserRecord {
   auditExpiryDate: string | null;
   createdAt: string | null;
   updatedAt: string | null;
+}
+
+interface MinistryOption {
+  id: string;
+  name: string;
+  status: string;
 }
 
 interface AuditSummaryRecord {
@@ -79,18 +85,6 @@ type ModalMode =
   | 'MFA_RESET'
   | 'PASSWORD_RESET';
 
-const DEPARTMENT_SUGGESTIONS = [
-  'Tesorería General',
-  'Embajadores de Cristo (Jóvenes)',
-  'Ministerio de Damas',
-  'Ministerio de Caballeros',
-  'Escuela Dominical',
-  'Alabanza y Adoración',
-  'Misiones y Evangelismo',
-  'Medios, Sonido y Comunicaciones',
-  'Diaconado',
-];
-
 const STATUS_BADGE: Record<UserRecord['status'], { label: string; className: string }> = {
   ACTIVE: {
     label: 'Activo',
@@ -104,8 +98,7 @@ const STATUS_BADGE: Record<UserRecord['status'], { label: string; className: str
   },
   DISABLED: {
     label: 'Desactivado',
-    className:
-      'bg-red-500/15 text-accent border border-accent',
+    className: 'bg-red-500/15 text-accent border border-accent',
   },
 };
 
@@ -204,6 +197,7 @@ export function UsersManagementPanel() {
   const { session } = useAuth();
 
   const [users, setUsers] = useState<UserRecord[]>([]);
+  const [ministries, setMinistries] = useState<MinistryOption[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditSummaryRecord[]>([]);
   const [loadingData, setLoadingData] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
@@ -214,7 +208,7 @@ export function UsersManagementPanel() {
     useState<OneTimeCredentialNotice | null>(null);
   const [copiedOneTimePwd, setCopiedOneTimePwd] = useState(false);
 
-  // Filtros estilo v8.7
+  // Filtros
   const [activeFilter, setActiveFilter] = useState<FilterTab>('todos');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -353,6 +347,37 @@ export function UsersManagementPanel() {
 
       setUsers(collectedUsers);
 
+      // Cargar catálogo dinámico de Ministerios/Departamentos (Sección 2.4 — fuente única de verdad)
+      const collectedMinistries: MinistryOption[] = [];
+      let minNextToken: string | undefined = undefined;
+      let minPages = 0;
+
+      do {
+        const minRes: Awaited<ReturnType<typeof client.models.Ministry.list>> =
+          await client.models.Ministry.list({
+            limit: 200,
+            nextToken: minNextToken,
+          });
+
+        if (minRes.errors?.length) break;
+
+        for (const m of minRes.data ?? []) {
+          if (m.status !== 'ARCHIVED') {
+            collectedMinistries.push({
+              id: m.id,
+              name: m.name,
+              status: m.status ?? 'ACTIVE',
+            });
+          }
+        }
+
+        minNextToken = minRes.nextToken ?? undefined;
+        minPages += 1;
+      } while (minNextToken && minPages < 3);
+
+      collectedMinistries.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+      setMinistries(collectedMinistries);
+
       if (canViewAudit) {
         const collectedLogs: AuditSummaryRecord[] = [];
         let logNextToken: string | undefined = undefined;
@@ -410,7 +435,15 @@ export function UsersManagementPanel() {
   }, [canViewDirectory, canViewAudit]);
 
   useEffect(() => {
-    void loadDirectoryAndAudit();
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        void loadDirectoryAndAudit();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [loadDirectoryAndAudit]);
 
   const kpis = useMemo(() => {
@@ -452,7 +485,7 @@ export function UsersManagementPanel() {
     setFormEmail('');
     setFormFullName('');
     setFormRole(assignableRoles.includes('OP') ? 'OP' : assignableRoles[0] ?? 'MIEM');
-    setFormDepartment('');
+    setFormDepartment(ministries[0]?.name ?? '');
     setFormTempPassword('');
     setShowTempPassword(false);
     setFormAuditExpiry('');
@@ -473,7 +506,7 @@ export function UsersManagementPanel() {
     setFormEmail(target.email);
     setFormFullName(target.fullName);
     setFormRole(target.baseRole);
-    setFormDepartment(target.departmentId ?? '');
+    setFormDepartment(target.departmentId ?? ministries[0]?.name ?? '');
     setFormTempPassword('');
     setShowTempPassword(false);
     setFormAuditExpiry(target.auditExpiryDate ?? '');
@@ -530,6 +563,8 @@ export function UsersManagementPanel() {
     setFormRole(nextRole);
     if (nextRole !== 'LIDER' && nextRole !== 'OP') {
       setFormDepartment('');
+    } else if (!formDepartment && ministries.length > 0) {
+      setFormDepartment(ministries[0].name);
     }
     if (nextRole !== 'AUD') {
       setFormAuditExpiry('');
@@ -585,6 +620,13 @@ export function UsersManagementPanel() {
   const handleCreateSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!canMutateUsers) return;
+
+    if ((formRole === 'LIDER' || formRole === 'OP') && !formDepartment.trim()) {
+      setModalError(
+        'Debes seleccionar un Ministerio o Departamento registrado en el módulo CMS (2.4).'
+      );
+      return;
+    }
 
     if (formTempPassword.length > 0) {
       const r = checkTempPasswordRules(formTempPassword);
@@ -649,6 +691,14 @@ export function UsersManagementPanel() {
   const handleEditSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!canMutateUsers || !selectedUser) return;
+
+    if ((formRole === 'LIDER' || formRole === 'OP') && !formDepartment.trim()) {
+      setModalError(
+        'Debes seleccionar un Ministerio o Departamento registrado en el módulo CMS (2.4).'
+      );
+      return;
+    }
+
     setSubmitting(true);
     setModalError(null);
 
@@ -839,6 +889,9 @@ export function UsersManagementPanel() {
   const createNeedsStepUp = modalMode === 'CREATE' && (formRole === 'SA' || formRole === 'ADM');
   const tempPwdChecks = checkTempPasswordRules(formTempPassword);
 
+  const hasLegacyDepartment =
+    Boolean(formDepartment) && !ministries.some((m) => m.name === formDepartment);
+
   return (
     <section id="admin-tab-users" className="space-y-5">
       {/* Encabezado Principal */}
@@ -920,7 +973,7 @@ export function UsersManagementPanel() {
         </div>
       )}
 
-      {/* Tarjeta de Credencial Temporal de Un Solo Uso (en memoria, nunca almacenada) */}
+      {/* Tarjeta de Credencial Temporal de Un Solo Uso */}
       {oneTimeCredential && (
         <div className="rounded-3xl p-5 bg-amber-500/10 border border-amber-500/45 space-y-3">
           <div className="flex items-start justify-between gap-3">
@@ -972,7 +1025,7 @@ export function UsersManagementPanel() {
         </div>
       )}
 
-      {/* KPIs de Usuarios y Seguridad (4 tarjetas estilo v8.7) */}
+      {/* KPIs de Usuarios y Seguridad */}
       <div id="users-kpi-strip" className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="editorial-card-static rounded-2xl p-4">
           <p className="text-[11px] text-muted uppercase">Cuentas Activas</p>
@@ -1046,7 +1099,7 @@ export function UsersManagementPanel() {
         </div>
       </div>
 
-      {/* Directorio de Cuentas en Tarjetas (2 columnas) */}
+      {/* Directorio de Cuentas en Tarjetas */}
       {listError ? (
         <div className="editorial-card-static rounded-3xl p-8 text-center space-y-3">
           <AlertTriangle className="w-7 h-7 text-accent mx-auto" />
@@ -1275,13 +1328,13 @@ export function UsersManagementPanel() {
                 reseteos MFA y cambios de cargo.
               </p>
             </div>
-            <Link
+            <ViewTransitionLink
               href="/admin/auditoria"
               className="text-xs font-semibold text-oroclaro hover:text-accent transition inline-flex items-center gap-1 shrink-0"
             >
               Ver bitácora completa / Imprimir
               <ArrowRight className="w-3.5 h-3.5" />
-            </Link>
+            </ViewTransitionLink>
           </div>
 
           <div
@@ -1596,27 +1649,51 @@ export function UsersManagementPanel() {
                   <p className="text-[11px] text-muted">{BASE_ROLE_META[formRole].description}</p>
                 </div>
 
+                {/* Selector dinámico desde Sección 2.4 Ministerios y Departamentos Activos */}
                 {(formRole === 'LIDER' || formRole === 'OP') && (
                   <div className="space-y-1.5">
-                    <label className="text-xs font-medium text-warm">
-                      Ministerio o Departamento (Obligatorio) *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={80}
-                      list="dept-suggestions-panel"
-                      value={formDepartment}
-                      onChange={(e) => setFormDepartment(e.target.value)}
-                      placeholder="Ej. Embajadores de Cristo (Jóvenes)..."
-                      className="admin-input"
-                    />
-                    <datalist id="dept-suggestions-panel">
-                      {DEPARTMENT_SUGGESTIONS.map((d) => (
-                        <option key={d} value={d} />
-                      ))}
-                    </datalist>
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-medium text-warm">
+                        Ministerio o Departamento (Obligatorio) *
+                      </label>
+                      <ViewTransitionLink
+                        href="/admin/cms?tab=ministerios"
+                        onClick={closeModal}
+                        className="text-[11px] text-accent hover:underline"
+                      >
+                        Gestionar ministerios (2.4)
+                      </ViewTransitionLink>
+                    </div>
+
+                    {ministries.length === 0 && !hasLegacyDepartment ? (
+                      <div className="rounded-2xl p-3.5 bg-amber-500/10 border border-amber-500/40 text-xs text-amber-300 [[data-theme=light]_&]:text-amber-800 space-y-1.5">
+                        <p className="font-semibold">
+                          No hay ministerios o departamentos registrados
+                        </p>
+                        <p className="text-[11px]">
+                          Crea primero el ministerio en{' '}
+                          <strong>Contenido y Sitio (CMS) → Ministerios</strong> para asignarlo a
+                          un LIDER u OP.
+                        </p>
+                      </div>
+                    ) : (
+                      <select
+                        required
+                        value={formDepartment}
+                        onChange={(e) => setFormDepartment(e.target.value)}
+                        className="admin-input"
+                      >
+                        <option value="">Selecciona un ministerio o departamento...</option>
+                        {hasLegacyDepartment && (
+                          <option value={formDepartment}>{formDepartment} (Actual)</option>
+                        )}
+                        {ministries.map((m) => (
+                          <option key={m.id} value={m.name}>
+                            {m.name} {m.status === 'INACTIVE' ? '(Inactivo)' : ''}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </div>
                 )}
 

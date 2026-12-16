@@ -25,34 +25,46 @@ export function OfficialReportHeader({
   cityOverride,
   logoResolvedUrlOverride,
 }: OfficialReportHeaderProps) {
-  const [churchName, setChurchName] = useState(churchNameOverride ?? OFFICIAL_CHURCH_NAME);
-  const [city, setCity] = useState(cityOverride ?? 'Honduras');
-  const [logoSrc, setLogoSrc] = useState<string | null>(logoResolvedUrlOverride ?? null);
+  const [fetchedChurchName, setFetchedChurchName] = useState(OFFICIAL_CHURCH_NAME);
+  const [fetchedCity, setFetchedCity] = useState('Honduras');
+  const [fetchedLogoSrc, setFetchedLogoSrc] = useState<string | null>(null);
   const [generatedAt, setGeneratedAt] = useState<string>('');
 
-  useEffect(() => {
-    setGeneratedAt(formatHondurasDateTime(new Date()));
+  const hasOverrides = Boolean(
+    churchNameOverride && cityOverride && logoResolvedUrlOverride !== undefined
+  );
 
-    if (churchNameOverride && cityOverride && logoResolvedUrlOverride !== undefined) {
-      setChurchName(churchNameOverride);
-      setCity(cityOverride);
-      setLogoSrc(logoResolvedUrlOverride);
-      return;
+  const churchName = hasOverrides ? churchNameOverride! : fetchedChurchName;
+  const city = hasOverrides ? cityOverride! : fetchedCity;
+  const logoSrc = hasOverrides ? logoResolvedUrlOverride! : fetchedLogoSrc;
+
+  useEffect(() => {
+    let cancelled = false;
+
+    queueMicrotask(() => {
+      if (!cancelled) {
+        setGeneratedAt(formatHondurasDateTime(new Date()));
+      }
+    });
+
+    if (hasOverrides) {
+      return () => {
+        cancelled = true;
+      };
     }
 
-    let cancelled = false;
     void (async () => {
       try {
         const client = generateClient<Schema>({ authMode: 'userPool' });
         const { data } = await client.models.SiteSettings.get({ settingKey: 'MAIN' });
         if (cancelled || !data) return;
-        setChurchName(data.churchName || OFFICIAL_CHURCH_NAME);
-        setCity(data.city || 'Honduras');
+        setFetchedChurchName(data.churchName || OFFICIAL_CHURCH_NAME);
+        setFetchedCity(data.city || 'Honduras');
         const resolved = await resolveMediaUrl({
           key: data.logoKey,
           url: data.logoUrl,
         });
-        if (!cancelled) setLogoSrc(resolved);
+        if (!cancelled) setFetchedLogoSrc(resolved);
       } catch {
         // Conserva valores oficiales por defecto
       }
@@ -61,7 +73,7 @@ export function OfficialReportHeader({
     return () => {
       cancelled = true;
     };
-  }, [churchNameOverride, cityOverride, logoResolvedUrlOverride]);
+  }, [hasOverrides]);
 
   return (
     <header className="editorial-card-static rounded-3xl p-5 sm:p-6 border border-linea flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -80,7 +92,7 @@ export function OfficialReportHeader({
 
         <div className="min-w-0 space-y-1">
           <p className="eyebrow">Documento Institucional Oficial</p>
-          <h2 className="font-serif text-xl sm:text-2xl text-crema leading-tight">
+          <h2 className="font-serif church-name-font text-xl sm:text-2xl text-crema leading-tight">
             {churchName}
           </h2>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted">

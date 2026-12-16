@@ -1,5 +1,22 @@
-export type AccentPreset = 'gold' | 'blue' | 'crimson';
-export type SchemaAccentColor = 'GOLD' | 'BLUE' | 'CRIMSON';
+export type AccentPreset = 'gold' | 'blue' | 'crimson' | 'emerald' | 'purple' | 'ochre';
+export type SchemaAccentColor = 'GOLD' | 'BLUE' | 'CRIMSON' | 'EMERALD' | 'PURPLE' | 'OCHRE';
+
+export type ChurchNameFontPreset = 'default' | 'dancing-script' | 'great-vibes' | 'caveat';
+export type SchemaChurchNameFont = 'DEFAULT' | 'DANCING_SCRIPT' | 'GREAT_VIBES' | 'CAVEAT';
+
+export type AppFontPreset =
+  | 'default'
+  | 'merriweather'
+  | 'open-sans'
+  | 'inter'
+  | 'libre-baskerville';
+export type SchemaAppFont =
+  | 'DEFAULT'
+  | 'MERRIWEATHER'
+  | 'OPEN_SANS'
+  | 'INTER'
+  | 'LIBRE_BASKERVILLE';
+
 export type MottoMode = 'NATIONAL_AD' | 'CUSTOM';
 
 export type ScheduleStatus = 'ACTIVE' | 'ARCHIVED';
@@ -25,6 +42,8 @@ export interface SiteSettingsRecord {
   welcomeTitle: string;
   welcomePhrase: string;
   accentColor: SchemaAccentColor;
+  churchNameFont: SchemaChurchNameFont;
+  appFont: SchemaAppFont;
   aboutSubtitle: string;
   vision: string;
   mission: string;

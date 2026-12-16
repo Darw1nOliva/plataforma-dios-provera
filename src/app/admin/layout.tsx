@@ -1,10 +1,18 @@
 'use client';
 
 import { useEffect, type ReactNode } from 'react';
-import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LayoutDashboard, Users, FileSearch, Building2 } from 'lucide-react';
+import {
+  LayoutDashboard,
+  Users,
+  FileSearch,
+  Building2,
+  Globe,
+  Layers,
+} from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
+import { slugifyMinistry } from '@/lib/cms/defaults';
 
 export default function AdminLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -33,6 +41,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   }
 
   const isReadOnlyAuditor = session.baseRole === 'AUD';
+  const canAccessCms =
+    session.permissions.canManageCMS ||
+    session.permissions.canManageNews ||
+    session.permissions.canManageMinistries;
+
+  const deptSlug = session.departmentId ? slugifyMinistry(session.departmentId) : null;
 
   const navItems: Array<{
     href: string;
@@ -47,6 +61,18 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       icon: LayoutDashboard,
       visible: true,
       exact: true,
+    },
+    {
+      href: '/admin/cms',
+      label: session.permissions.canManageCMS ? 'Contenido y Sitio (CMS)' : 'Noticias y Avisos',
+      icon: Globe,
+      visible: canAccessCms,
+    },
+    {
+      href: deptSlug ? `/admin/ministerios/${deptSlug}` : '/admin/cms?tab=ministerios',
+      label: 'Mi Departamento',
+      icon: Layers,
+      visible: Boolean(deptSlug && (session.baseRole === 'LIDER' || session.baseRole === 'OP')),
     },
     {
       href: '/admin/usuarios',
@@ -75,12 +101,13 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
               .filter((item) => item.visible)
               .map((item) => {
                 const Icon = item.icon;
+                const baseHref = item.href.split('?')[0];
                 const active = item.exact
-                  ? pathname === item.href
-                  : pathname.startsWith(item.href);
+                  ? pathname === baseHref
+                  : pathname.startsWith(baseHref);
 
                 return (
-                  <Link
+                  <ViewTransitionLink
                     key={item.href}
                     href={item.href}
                     className={`px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-medium whitespace-nowrap transition inline-flex items-center gap-1.5 border ${
@@ -91,7 +118,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
                   >
                     <Icon className="w-3.5 h-3.5" />
                     {item.label}
-                  </Link>
+                  </ViewTransitionLink>
                 );
               })}
           </div>

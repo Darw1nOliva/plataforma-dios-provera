@@ -1,7 +1,11 @@
 import type {
   AccentPreset,
+  AppFontPreset,
+  ChurchNameFontPreset,
   LeadershipCategory,
   SchemaAccentColor,
+  SchemaAppFont,
+  SchemaChurchNameFont,
   SiteSettingsRecord,
 } from './types';
 
@@ -67,6 +71,8 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
   welcomePhrase:
     'Una familia de fe, esperanza y restauración en Cristo Jesús. ¡Nos alegra recibirte!',
   accentColor: 'GOLD',
+  churchNameFont: 'DEFAULT',
+  appFont: 'DEFAULT',
   aboutSubtitle: 'Nuestra fe, propósito y legado en las Asambleas de Dios',
   vision: SUGGESTED_VISION_AD,
   mission: SUGGESTED_MISSION_AD,
@@ -93,13 +99,51 @@ export const DEFAULT_SITE_SETTINGS: SiteSettingsRecord = {
 export function schemaAccentToCss(accent: SchemaAccentColor | null | undefined): AccentPreset {
   if (accent === 'BLUE') return 'blue';
   if (accent === 'CRIMSON') return 'crimson';
+  if (accent === 'EMERALD') return 'emerald';
+  if (accent === 'PURPLE') return 'purple';
+  if (accent === 'OCHRE') return 'ochre';
   return 'gold';
 }
 
 export function cssAccentToSchema(preset: AccentPreset): SchemaAccentColor {
   if (preset === 'blue') return 'BLUE';
   if (preset === 'crimson') return 'CRIMSON';
+  if (preset === 'emerald') return 'EMERALD';
+  if (preset === 'purple') return 'PURPLE';
+  if (preset === 'ochre') return 'OCHRE';
   return 'GOLD';
+}
+
+export function schemaChurchFontToCss(
+  font: SchemaChurchNameFont | null | undefined
+): ChurchNameFontPreset {
+  if (font === 'DANCING_SCRIPT') return 'dancing-script';
+  if (font === 'GREAT_VIBES') return 'great-vibes';
+  if (font === 'CAVEAT') return 'caveat';
+  return 'default';
+}
+
+export function cssChurchFontToSchema(preset: ChurchNameFontPreset): SchemaChurchNameFont {
+  if (preset === 'dancing-script') return 'DANCING_SCRIPT';
+  if (preset === 'great-vibes') return 'GREAT_VIBES';
+  if (preset === 'caveat') return 'CAVEAT';
+  return 'DEFAULT';
+}
+
+export function schemaAppFontToCss(font: SchemaAppFont | null | undefined): AppFontPreset {
+  if (font === 'MERRIWEATHER') return 'merriweather';
+  if (font === 'OPEN_SANS') return 'open-sans';
+  if (font === 'INTER') return 'inter';
+  if (font === 'LIBRE_BASKERVILLE') return 'libre-baskerville';
+  return 'default';
+}
+
+export function cssAppFontToSchema(preset: AppFontPreset): SchemaAppFont {
+  if (preset === 'merriweather') return 'MERRIWEATHER';
+  if (preset === 'open-sans') return 'OPEN_SANS';
+  if (preset === 'inter') return 'INTER';
+  if (preset === 'libre-baskerville') return 'LIBRE_BASKERVILLE';
+  return 'DEFAULT';
 }
 
 export function resolveEffectiveMotto(settings: Pick<

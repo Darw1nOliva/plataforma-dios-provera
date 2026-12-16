@@ -18,14 +18,15 @@
   --font-sans: var(--font-geist), "SF Pro Text", -apple-system, Helvetica, Arial, sans-serif;
 }
 
-/* =========================================================TOKENS SEMÁNTICOS — ROJO BRASA NOCTURNO (BASE CONSERVADA)========================================================= */
-:root {
+/* =========================================================TOKENS SEMÁNTICOS POR DEFECTO — DORADO SOBRIO EDITORIAL (#0A0A0A)Aplica desde el primer frame SSR y cuando data-accent="gold"========================================================= */
+:root,
+[data-accent='gold'] {
   color-scheme: dark;
   --lx: 50%;
   --ly: 28%;
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
   --bg-primary: #0A0A0A;
-  --bg-stage: #0B0907;
+  --bg-stage: #0A0A0A;
   --bg-secondary: rgba(20, 20, 20, 0.86);
   --bg-card: rgba(24, 24, 24, 0.84);
   --bg-badge: rgba(42, 38, 34, 0.78);
@@ -38,25 +39,6 @@
   --text-heading: #FFFFFF;
   --text-secondary: #9A9A9A;
   --text-highlight: #E8D3A1;
-  --accent: #E4323F;
-  --accent-solid: #B61F2B;
-  --accent-hover: #D42836;
-  --accent-soft: rgba(182, 31, 43, 0.16);
-  --accent-border: rgba(228, 50, 63, 0.42);
-  --accent-glow: rgba(228, 50, 63, 0.24);
-  --ambient-secondary: rgba(201, 160, 78, 0.09);
-  --grid-line: rgba(245, 244, 241, 0.032);
-  --card-sheen: rgba(255, 255, 255, 0.035);
-  --card-shadow: rgba(0, 0, 0, 0.65);
-}
-
-/* =========================================================ACENTO INSTITUCIONAL 2.1 — DORADO SOBRIO EDITORIAL (#0A0A0A)========================================================= */
-[data-accent='gold'] {
-  --bg-primary: #0A0A0A;
-  --bg-stage: #0A0A0A;
-  --text-primary: #F5F4F1;
-  --text-heading: #FFFFFF;
-  --text-highlight: #E8D3A1;
   --accent: #DFB963;
   --accent-solid: #966D1E;
   --accent-hover: #805B16;
@@ -64,26 +46,94 @@
   --accent-border: rgba(223, 185, 99, 0.44);
   --accent-glow: rgba(212, 175, 55, 0.20);
   --ambient-secondary: rgba(223, 185, 99, 0.08);
+  --grid-line: rgba(245, 244, 241, 0.032);
+  --card-sheen: rgba(255, 255, 255, 0.035);
+  --card-shadow: rgba(0, 0, 0, 0.65);
 }
 
-/* =========================================================ACENTO INSTITUCIONAL 2.1 — AZUL INSTITUCIONAL AD (#0A0A0A)========================================================= */
+/* =========================================================ACENTO 2 — AZUL INSTITUCIONAL ASAMBLEAS DE DIOS (#0A0A0A)========================================================= */
 [data-accent='blue'] {
   --bg-primary: #0A0A0A;
   --bg-stage: #0A0A0A;
   --text-primary: #F5F4F1;
   --text-heading: #FFFFFF;
-  --text-highlight: #BFDBFE;
-  --accent: #5B9BF8;
-  --accent-solid: #1D5BD6;
-  --accent-hover: #1749B0;
-  --accent-soft: rgba(37, 99, 235, 0.17);
-  --accent-border: rgba(91, 155, 248, 0.44);
-  --accent-glow: rgba(37, 99, 235, 0.22);
-  --ambient-secondary: rgba(59, 130, 246, 0.09);
+  --text-highlight: #BAE6FD;
+  --accent: #38BDF8;
+  --accent-solid: #0284C7;
+  --accent-hover: #0369A1;
+  --accent-soft: rgba(2, 132, 199, 0.17);
+  --accent-border: rgba(56, 189, 248, 0.44);
+  --accent-glow: rgba(14, 165, 233, 0.22);
+  --ambient-secondary: rgba(20, 184, 166, 0.11);
 }
 
-/* =========================================================TOKENS SEMÁNTICOS — ESTILO CLARO EDITORIAL (CONSERVADO)========================================================= */
-[data-theme='light'] {
+/* =========================================================ACENTO 3 — ROJO BRASA NOCTURNO (CONSERVADO)========================================================= */
+[data-accent='crimson'] {
+  --bg-primary: #0A0A0A;
+  --bg-stage: #0B0907;
+  --text-primary: #F5F4F1;
+  --text-heading: #FFFFFF;
+  --text-highlight: #E8D3A1;
+  --accent: #E4323F;
+  --accent-solid: #B61F2B;
+  --accent-hover: #D42836;
+  --accent-soft: rgba(182, 31, 43, 0.16);
+  --accent-border: rgba(228, 50, 63, 0.42);
+  --accent-glow: rgba(228, 50, 63, 0.24);
+  --ambient-secondary: rgba(201, 160, 78, 0.09);
+}
+
+/* =========================================================ACENTO 4 — VERDE ESMERALDA (#0A0A0A)========================================================= */
+[data-accent='emerald'] {
+  --bg-primary: #0A0A0A;
+  --bg-stage: #0A0A0A;
+  --text-primary: #F5F4F1;
+  --text-heading: #FFFFFF;
+  --text-highlight: #A7F3D0;
+  --accent: #34D399;
+  --accent-solid: #059669;
+  --accent-hover: #047857;
+  --accent-soft: rgba(16, 185, 129, 0.16);
+  --accent-border: rgba(52, 211, 153, 0.44);
+  --accent-glow: rgba(16, 185, 129, 0.22);
+  --ambient-secondary: rgba(52, 211, 153, 0.09);
+}
+
+/* =========================================================ACENTO 5 — PÚRPURA REAL (#0A0A0A)========================================================= */
+[data-accent='purple'] {
+  --bg-primary: #0A0A0A;
+  --bg-stage: #0A0A0A;
+  --text-primary: #F5F4F1;
+  --text-heading: #FFFFFF;
+  --text-highlight: #DDD6FE;
+  --accent: #A78BFA;
+  --accent-solid: #7C3AED;
+  --accent-hover: #6D28D9;
+  --accent-soft: rgba(124, 58, 237, 0.17);
+  --accent-border: rgba(167, 139, 250, 0.44);
+  --accent-glow: rgba(124, 58, 237, 0.24);
+  --ambient-secondary: rgba(167, 139, 250, 0.10);
+}
+
+/* =========================================================ACENTO 6 — OCRE OSCURO (#0A0A0A)========================================================= */
+[data-accent='ochre'] {
+  --bg-primary: #0A0A0A;
+  --bg-stage: #0B0907;
+  --text-primary: #F5F4F1;
+  --text-heading: #FFFFFF;
+  --text-highlight: #FCD34D;
+  --accent: #D97706;
+  --accent-solid: #92400E;
+  --accent-hover: #78350F;
+  --accent-soft: rgba(180, 83, 9, 0.18);
+  --accent-border: rgba(217, 119, 6, 0.45);
+  --accent-glow: rgba(180, 83, 9, 0.24);
+  --ambient-secondary: rgba(146, 64, 14, 0.12);
+}
+
+/* =========================================================TOKENS SEMÁNTICOS — ESTILO CLARO EDITORIAL (COMPATIBLE CON LOS 6 TONOS)========================================================= */
+[data-theme='light'],
+[data-theme='light'][data-accent='gold'] {
   color-scheme: light;
   --bg-primary: #F8F6F2;
   --bg-stage: #F4F1EA;
@@ -98,20 +148,6 @@
   --text-primary: #262320;
   --text-heading: #12100E;
   --text-secondary: #635C54;
-  --text-highlight: #8B6520;
-  --accent: #B61F2B;
-  --accent-solid: #B61F2B;
-  --accent-hover: #961621;
-  --accent-soft: rgba(182, 31, 43, 0.10);
-  --accent-border: rgba(182, 31, 43, 0.34);
-  --accent-glow: rgba(182, 31, 43, 0.16);
-  --ambient-secondary: rgba(180, 134, 48, 0.11);
-  --grid-line: rgba(18, 16, 14, 0.045);
-  --card-sheen: rgba(255, 255, 255, 0.72);
-  --card-shadow: rgba(28, 22, 16, 0.10);
-}
-
-[data-theme='light'][data-accent='gold'] {
   --text-highlight: #7C5816;
   --accent: #966D1E;
   --accent-solid: #8A6218;
@@ -120,17 +156,64 @@
   --accent-border: rgba(150, 109, 30, 0.36);
   --accent-glow: rgba(150, 109, 30, 0.15);
   --ambient-secondary: rgba(180, 134, 48, 0.10);
+  --grid-line: rgba(18, 16, 14, 0.045);
+  --card-sheen: rgba(255, 255, 255, 0.72);
+  --card-shadow: rgba(28, 22, 16, 0.10);
 }
 
 [data-theme='light'][data-accent='blue'] {
-  --text-highlight: #1E40AF;
-  --accent: #1D4ED8;
-  --accent-solid: #1E40AF;
-  --accent-hover: #1E3A8A;
-  --accent-soft: rgba(29, 78, 216, 0.10);
-  --accent-border: rgba(29, 78, 216, 0.34);
-  --accent-glow: rgba(29, 78, 216, 0.15);
-  --ambient-secondary: rgba(37, 99, 235, 0.09);
+  --text-highlight: #0369A1;
+  --accent: #0284C7;
+  --accent-solid: #0369A1;
+  --accent-hover: #075985;
+  --accent-soft: rgba(2, 132, 199, 0.10);
+  --accent-border: rgba(2, 132, 199, 0.34);
+  --accent-glow: rgba(14, 165, 233, 0.15);
+  --ambient-secondary: rgba(20, 184, 166, 0.10);
+}
+
+[data-theme='light'][data-accent='crimson'] {
+  --text-highlight: #8B6520;
+  --accent: #B61F2B;
+  --accent-solid: #B61F2B;
+  --accent-hover: #961621;
+  --accent-soft: rgba(182, 31, 43, 0.10);
+  --accent-border: rgba(182, 31, 43, 0.34);
+  --accent-glow: rgba(182, 31, 43, 0.16);
+  --ambient-secondary: rgba(180, 134, 48, 0.11);
+}
+
+[data-theme='light'][data-accent='emerald'] {
+  --text-highlight: #065F46;
+  --accent: #047857;
+  --accent-solid: #065F46;
+  --accent-hover: #064E3B;
+  --accent-soft: rgba(4, 120, 87, 0.10);
+  --accent-border: rgba(4, 120, 87, 0.34);
+  --accent-glow: rgba(4, 120, 87, 0.15);
+  --ambient-secondary: rgba(5, 150, 105, 0.09);
+}
+
+[data-theme='light'][data-accent='purple'] {
+  --text-highlight: #5B21B6;
+  --accent: #6D28D9;
+  --accent-solid: #5B21B6;
+  --accent-hover: #4C1D95;
+  --accent-soft: rgba(109, 40, 217, 0.10);
+  --accent-border: rgba(109, 40, 217, 0.34);
+  --accent-glow: rgba(109, 40, 217, 0.15);
+  --ambient-secondary: rgba(124, 58, 237, 0.09);
+}
+
+[data-theme='light'][data-accent='ochre'] {
+  --text-highlight: #78350F;
+  --accent: #B45309;
+  --accent-solid: #92400E;
+  --accent-hover: #78350F;
+  --accent-soft: rgba(180, 83, 9, 0.11);
+  --accent-border: rgba(180, 83, 9, 0.36);
+  --accent-glow: rgba(180, 83, 9, 0.15);
+  --ambient-secondary: rgba(146, 64, 14, 0.10);
 }
 
 /* =========================================================VIEW TRANSITIONS API — CROSSFADE PURO (SOLO OPACIDAD)Salida: 250ms | Entrada: 350ms | Easing: ease | Sin movimiento========================================================= */
@@ -253,7 +336,7 @@ input[type='checkbox'] {
   background-color: var(--bg-section-alt);
 }
 
-/* =========================================================TIPOGRAFÍA EDITORIAL========================================================= */
+/* =========================================================TIPOGRAFÍA EDITORIAL Y SELECTORES DINÁMICOS========================================================= */
 .font-serif,
 .editorial-title {
   font-synthesis: none;
@@ -287,6 +370,60 @@ input[type='checkbox'] {
   text-transform: uppercase;
   color: var(--accent);
   font-weight: 400;
+}
+
+/* Tipografía global para Títulos y Párrafos en el resto de la app (data-app-font) */
+[data-app-font='merriweather'] body,
+[data-app-font='merriweather'] .editorial-title,
+[data-app-font='merriweather'] .editorial-title em,
+[data-app-font='merriweather'] .font-serif {
+  font-family: var(--font-merriweather), Georgia, serif;
+}
+
+[data-app-font='open-sans'] body,
+[data-app-font='open-sans'] .editorial-title,
+[data-app-font='open-sans'] .editorial-title em,
+[data-app-font='open-sans'] .font-serif {
+  font-family: var(--font-open-sans), -apple-system, sans-serif;
+}
+
+[data-app-font='inter'] body,
+[data-app-font='inter'] .editorial-title,
+[data-app-font='inter'] .editorial-title em,
+[data-app-font='inter'] .font-serif {
+  font-family: var(--font-inter), -apple-system, sans-serif;
+}
+
+[data-app-font='libre-baskerville'] body,
+[data-app-font='libre-baskerville'] .editorial-title,
+[data-app-font='libre-baskerville'] .editorial-title em,
+[data-app-font='libre-baskerville'] .font-serif {
+  font-family: var(--font-libre-baskerville), Georgia, serif;
+}
+
+/* Tipografía exclusiva para el Nombre de la Iglesia (data-church-font) */
+[data-church-font='dancing-script'] .church-name-font,
+[data-church-font='dancing-script'] .church-name-font.editorial-title,
+[data-church-font='dancing-script'] .church-name-font.font-serif {
+  font-family: var(--font-dancing-script), cursive;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+[data-church-font='great-vibes'] .church-name-font,
+[data-church-font='great-vibes'] .church-name-font.editorial-title,
+[data-church-font='great-vibes'] .church-name-font.font-serif {
+  font-family: var(--font-great-vibes), cursive;
+  font-weight: 400;
+  letter-spacing: 0.02em;
+}
+
+[data-church-font='caveat'] .church-name-font,
+[data-church-font='caveat'] .church-name-font.editorial-title,
+[data-church-font='caveat'] .church-name-font.font-serif {
+  font-family: var(--font-caveat), cursive;
+  font-weight: 700;
+  letter-spacing: 0.01em;
 }
 
 /* =========================================================TARJETAS EDITORIALES Y DE PROYECTO========================================================= */

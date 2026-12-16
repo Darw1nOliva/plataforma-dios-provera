@@ -189,7 +189,8 @@ export function AuthProvider({
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [inactivityWarningSeconds, setInactivityWarningSeconds] = useState<number | null>(null);
 
-  const lastActivityRef = useRef<number>(Date.now());
+  // Inicialización pura en 0; la marca de tiempo se asigna dentro de useEffect / refreshSession
+  const lastActivityRef = useRef<number>(0);
   const lastStorageWriteRef = useRef<number>(0);
   const sessionAuthTimeRef = useRef<number>(0);
   const logoutInProgressRef = useRef<boolean>(false);
@@ -372,7 +373,18 @@ export function AuthProvider({
   );
 
   useEffect(() => {
-    void refreshSession(false);
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) {
+        if (lastActivityRef.current === 0) {
+          lastActivityRef.current = Date.now();
+        }
+        void refreshSession(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [refreshSession]);
 
   // Sincronización automática con eventos del ciclo de vida de Cognito
@@ -492,7 +504,7 @@ export function AuthProvider({
       if (remaining <= warningThresholdMs) {
         setInactivityWarningSeconds(Math.ceil(remaining / 1000));
       } else {
-        setInactivityWarningSeconds(null);
+        setInactivityWarningSeconds((prev) => (prev !== null ? null : prev));
       }
       return false;
     };
@@ -503,7 +515,7 @@ export function AuthProvider({
 
       const now = Date.now();
       lastActivityRef.current = now;
-      setInactivityWarningSeconds(null);
+      setInactivityWarningSeconds((prev) => (prev !== null ? null : prev));
 
       if (now - lastStorageWriteRef.current >= STORAGE_WRITE_THROTTLE_MS) {
         lastStorageWriteRef.current = now;
@@ -539,7 +551,7 @@ export function AuthProvider({
       const stored = readStoredActivity();
       if (stored && stored.userId === session.userId && stored.at > lastActivityRef.current) {
         lastActivityRef.current = stored.at;
-        setInactivityWarningSeconds(null);
+        setInactivityWarningSeconds((prev) => (prev !== null ? null : prev));
       }
     };
 

@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import {
   ShieldCheck,
   KeyRound,
@@ -11,10 +10,15 @@ import {
   FileSearch,
   ArrowRight,
   Building2,
+  Globe,
+  Layers,
+  Newspaper,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { BASE_ROLE_META } from '@/lib/security/rbac';
 import { UsersManagementPanel } from '@/components/admin/UsersManagementPanel';
+import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
+import { slugifyMinistry } from '@/lib/cms/defaults';
 
 export default function AdminDashboardPage() {
   const { session, openAccountModal, logout } = useAuth();
@@ -24,6 +28,9 @@ export default function AdminDashboardPage() {
   const isSA = session.baseRole === 'SA';
   const isReadOnlyAuditor = session.baseRole === 'AUD';
   const canViewUsers = session.permissions.canAccessUsersModule || isReadOnlyAuditor;
+  const canManageFullCms = session.permissions.canManageCMS;
+  const canManageNewsOnly = !canManageFullCms && session.permissions.canManageNews;
+  const deptSlug = session.departmentId ? slugifyMinistry(session.departmentId) : null;
   const roleInfo = BASE_ROLE_META[session.baseRole];
 
   const permEntries: Array<[string, boolean]> = [
@@ -80,12 +87,21 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex flex-wrap gap-3">
+          {canManageFullCms && (
+            <ViewTransitionLink
+              href="/admin/cms"
+              className="px-5 py-2.5 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition inline-flex items-center gap-2"
+            >
+              <Globe className="w-4 h-4" />
+              Gestor CMS Institucional
+            </ViewTransitionLink>
+          )}
           <button
             type="button"
             onClick={openAccountModal}
-            className="px-5 py-2.5 rounded-full bg-accent text-white text-sm font-semibold hover-bg-accent transition inline-flex items-center gap-2"
+            className="px-5 py-2.5 rounded-full border border-linea bg-charcoal text-sm font-medium text-warm hover:border-accent transition inline-flex items-center gap-2"
           >
-            <KeyRound className="w-4 h-4" />
+            <KeyRound className="w-4 h-4 text-accent" />
             Mi Cuenta y Seguridad
           </button>
           <button
@@ -99,80 +115,122 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Super Administrador (SA): inicio directo en Gestión de Usuarios y Seguridad */}
-      {isSA ? (
-        <UsersManagementPanel />
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {canViewUsers && (
-            <Link
-              href="/admin/usuarios"
-              prefetch={false}
-              className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
-            >
-              <div className="space-y-2">
-                <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
-                  <Users className="w-5 h-5" />
-                </div>
-                <h2 className="font-serif text-2xl text-crema">
-                  {isReadOnlyAuditor ? 'Directorio de Usuarios' : 'Usuarios y Roles v2.0'}
-                </h2>
-                <p className="text-xs text-muted leading-relaxed">
-                  {isReadOnlyAuditor
-                    ? 'Consulta en modo solo lectura los perfiles activos, roles v2.0, capacidades transversales y estado de MFA.'
-                    : 'Crea cuentas institucionales, asigna capacidades transversales (✦ FIN, ✦ ACT, ✦ MED, ✦ TES-G), desactiva accesos y ejecuta reseteos MFA con Step-Up Auth.'}
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
-                {isReadOnlyAuditor ? 'Consultar perfiles' : 'Abrir módulo'}{' '}
-                <ArrowRight className="w-3.5 h-3.5" />
-              </span>
-            </Link>
-          )}
-
-          {session.permissions.canViewAuditLog && (
-            <Link
-              href="/admin/auditoria"
-              prefetch={false}
-              className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
-            >
-              <div className="space-y-2">
-                <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
-                  <FileSearch className="w-5 h-5" />
-                </div>
-                <h2 className="font-serif text-2xl text-crema">Bitácora de Seguridad</h2>
-                <p className="text-xs text-muted leading-relaxed">
-                  Consulta eventos inmutables de autenticación, cambios de rol y reseteos MFA en
-                  hora oficial de Honduras con exportación CSV e impresión tamaño Carta.
-                </p>
-              </div>
-              <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
-                Ver SecurityAuditLog <ArrowRight className="w-3.5 h-3.5" />
-              </span>
-            </Link>
-          )}
-
-          <button
-            type="button"
-            onClick={openAccountModal}
-            className="editorial-card rounded-3xl p-6 text-left flex flex-col justify-between gap-4 group"
+      {/* Accesos rápidos a los módulos del Portal Público y CMS */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {canManageFullCms && (
+          <ViewTransitionLink
+            href="/admin/cms"
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
           >
             <div className="space-y-2">
               <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
-                <KeyRound className="w-5 h-5" />
+                <Globe className="w-5 h-5" />
               </div>
-              <h2 className="font-serif text-2xl text-crema">Mi Cuenta y MFA</h2>
+              <h2 className="font-serif text-2xl text-crema">Contenido y Sitio Público (CMS)</h2>
               <p className="text-xs text-muted leading-relaxed">
-                Rota tu aplicación autenticadora TOTP, actualiza tu contraseña de 12+ caracteres o
-                regenera tus 8 códigos de respaldo de un solo uso.
+                Administra identidad visual, logotipo S3, lema, horarios semanales, visión/misión,
+                liderazgo, ministerios, directivas, ubicación y noticias/eventos.
               </p>
             </div>
             <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
-              Gestionar seguridad personal <ArrowRight className="w-3.5 h-3.5" />
+              Abrir Gestor CMS (2.1 – 2.6) <ArrowRight className="w-3.5 h-3.5" />
             </span>
-          </button>
-        </div>
-      )}
+          </ViewTransitionLink>
+        )}
+
+        {canManageNewsOnly && (
+          <ViewTransitionLink
+            href="/admin/cms?tab=noticias"
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
+          >
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
+                <Newspaper className="w-5 h-5" />
+              </div>
+              <h2 className="font-serif text-2xl text-crema">Noticias y Próximos Eventos</h2>
+              <p className="text-xs text-muted leading-relaxed">
+                Publica noticias, avisos y eventos especiales de tu ministerio directamente en el
+                Portal Público con autoría verificada.
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
+              Publicar noticia o evento <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </ViewTransitionLink>
+        )}
+
+        {deptSlug && (session.baseRole === 'LIDER' || session.baseRole === 'OP') && (
+          <ViewTransitionLink
+            href={`/admin/ministerios/${deptSlug}`}
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
+          >
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
+                <Layers className="w-5 h-5" />
+              </div>
+              <h2 className="font-serif text-2xl text-crema">Subpágina Departamental</h2>
+              <p className="text-xs text-muted leading-relaxed">
+                Consulta la directiva vigente de <strong>{session.departmentId}</strong>, su
+                historial y los espacios operativos (✦ FIN, ✦ ACT, ✦ MED, ✦ TES-G).
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
+              Entrar al departamento <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </ViewTransitionLink>
+        )}
+
+        {!isSA && canViewUsers && (
+          <ViewTransitionLink
+            href="/admin/usuarios"
+            prefetch={false}
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
+          >
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
+                <Users className="w-5 h-5" />
+              </div>
+              <h2 className="font-serif text-2xl text-crema">
+                {isReadOnlyAuditor ? 'Directorio de Usuarios' : 'Usuarios y Roles v2.0'}
+              </h2>
+              <p className="text-xs text-muted leading-relaxed">
+                {isReadOnlyAuditor
+                  ? 'Consulta en modo solo lectura los perfiles activos, roles v2.0, capacidades transversales y estado de MFA.'
+                  : 'Crea cuentas institucionales, asigna capacidades transversales (✦ FIN, ✦ ACT, ✦ MED, ✦ TES-G), desactiva accesos y ejecuta reseteos MFA.'}
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
+              {isReadOnlyAuditor ? 'Consultar perfiles' : 'Abrir módulo'}{' '}
+              <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </ViewTransitionLink>
+        )}
+
+        {!isSA && session.permissions.canViewAuditLog && (
+          <ViewTransitionLink
+            href="/admin/auditoria"
+            prefetch={false}
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
+          >
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
+                <FileSearch className="w-5 h-5" />
+              </div>
+              <h2 className="font-serif text-2xl text-crema">Bitácora de Seguridad</h2>
+              <p className="text-xs text-muted leading-relaxed">
+                Consulta eventos inmutables de autenticación, cambios de rol, publicaciones CMS y
+                reseteos MFA en hora oficial de Honduras.
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
+              Ver SecurityAuditLog <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </ViewTransitionLink>
+        )}
+      </div>
+
+      {/* Super Administrador (SA): inicio directo en Gestión de Usuarios y Seguridad */}
+      {isSA && <UsersManagementPanel />}
 
       {/* Matriz de Permisos Activos resueltos en sesión (RBAC + ABAC v2.0) */}
       <div className="editorial-card-static rounded-3xl p-6 sm:p-8 space-y-4">
