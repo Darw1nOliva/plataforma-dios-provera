@@ -1,4 +1,4 @@
-import { getUrl, uploadData } from 'aws-amplify/storage';
+import { getUrl, list, uploadData } from 'aws-amplify/storage';
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB estricto
@@ -68,10 +68,22 @@ async function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+async function objectExistsInCleanStorage(cleanKey: string): Promise<boolean> {
+  try {
+    const result = await list({
+      path: cleanKey,
+      options: { listAll: false },
+    });
+    return result.items.some((item) => item.path === cleanKey && (item.size ?? 1) > 0);
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Sube una imagen a `quarantine/<folder>/<uuid>.<ext>`, espera a que la Lambda
- * `image-sanitizer` valide Magic Bytes y genere `media-clean/<folder>/<uuid>.webp`,
- * y retorna la ruta limpia verificada.
+ * Sube una imagen a `quarantine/<folder>/<uuid>.<ext>`, verifica mediante `list()` (HTTP 200)
+ * que la Lambda `image-sanitizer` haya generado `media-clean/<folder>/<uuid>.webp`,
+ * y retorna la ruta limpia verificada sin provocar errores 403 en consola.
  */
 export async function uploadSanitizedImage(
   file: File,
@@ -100,15 +112,14 @@ export async function uploadSanitizedImage(
     },
   }).result;
 
-  // Sondeo de disponibilidad tras sanitización Sharp en S3
   const maxAttempts = 12;
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     await waitMs(attempt === 0 ? 1100 : 1200);
-    try {
+    const ready = await objectExistsInCleanStorage(cleanKey);
+    if (ready) {
       const signed = await getUrl({
         path: cleanKey,
         options: {
-          validateObjectExistence: true,
           expiresIn: 3600,
         },
       });
@@ -116,8 +127,6 @@ export async function uploadSanitizedImage(
         cleanKey,
         previewUrl: signed.url.toString(),
       };
-    } catch {
-      // Aún procesando en Lambda o rechazado por firma binaria
     }
   }
 
@@ -127,7 +136,7 @@ export async function uploadSanitizedImage(
 }
 
 /**
- * Resuelve la URL visualizable de un recurso (prioriza clave S3 `media-clean/*` y cae a URL `https://`).
+ * Resuelve la URL visualizable de un recurso (prioriza clave S3 `media-clean/*` verificada y cae a URL `https://`).
  */
 export async function resolveMediaUrl(params: {
   key?: string | null;
@@ -136,13 +145,16 @@ export async function resolveMediaUrl(params: {
   const cleanKey = params.key?.trim();
   if (cleanKey && cleanKey.startsWith('media-clean/')) {
     try {
-      const signed = await getUrl({
-        path: cleanKey,
-        options: {
-          expiresIn: 3600,
-        },
-      });
-      return signed.url.toString();
+      const exists = await objectExistsInCleanStorage(cleanKey);
+      if (exists) {
+        const signed = await getUrl({
+          path: cleanKey,
+          options: {
+            expiresIn: 3600,
+          },
+        });
+        return signed.url.toString();
+      }
     } catch {
       // Fallback a URL externa validada si existe
     }

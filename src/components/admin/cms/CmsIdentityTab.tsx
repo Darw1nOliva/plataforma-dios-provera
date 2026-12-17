@@ -35,6 +35,7 @@ import {
   schemaChurchFontToCss,
 } from '@/lib/cms/defaults';
 import { isValidHttpsUrl, resolveMediaUrl, uploadSanitizedImage } from '@/lib/cms/media';
+import { filterSiteSettingsPayload } from '@/lib/cms/schemaGuard';
 
 interface CmsIdentityTabProps {
   settings: SiteSettingsRecord;
@@ -204,7 +205,7 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
       setResolvedLogoPreview(previewUrl);
       setFeedback({
         type: 'success',
-        text: 'Logotipo sanitizado en cuarentena S3 y convertido a WebP limpio. Haz clic en «Guardar Identidad y Estilo» para publicar.',
+        text: 'Logotipo sanitizado en cuarentena S3 y verificado. Haz clic en «Guardar Identidad y Estilo» para publicar.',
       });
     } catch (err) {
       setFeedback({
@@ -264,7 +265,8 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
         motto: settings.motto,
       });
 
-      const payload = {
+      const rawPayload = {
+        settingKey: 'MAIN',
         churchName: churchName.trim() || OFFICIAL_CHURCH_NAME,
         city: city.trim() || 'Honduras',
         currencyCode: 'HNL',
@@ -285,17 +287,21 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
         updatedAt: new Date().toISOString(),
       };
 
+      const safePayload = filterSiteSettingsPayload(rawPayload);
+
       const existing = await client.models.SiteSettings.get({ settingKey: 'MAIN' });
       if (existing.data) {
         const res = await client.models.SiteSettings.update({
+          ...safePayload,
           settingKey: 'MAIN',
-          ...payload,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
       } else {
         const res = await client.models.SiteSettings.create({
+          ...safePayload,
           settingKey: 'MAIN',
-          ...payload,
+          churchName: rawPayload.churchName,
+          city: rawPayload.city,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
       }
@@ -310,9 +316,12 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
       });
     } catch (err) {
       console.error('[CMS_IDENTITY_SAVE_ERROR]', err);
+      const detail = err instanceof Error ? err.message : '';
       setFeedback({
         type: 'error',
-        text: 'No se pudo guardar la identidad institucional. Verifica tu conexión e intenta de nuevo.',
+        text: detail
+          ? `No se pudo guardar la identidad institucional: ${detail}`
+          : 'No se pudo guardar la identidad institucional. Verifica tu conexión e intenta de nuevo.',
       });
     } finally {
       setSaving(false);
@@ -425,7 +434,7 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
 
             <p className="text-[11px] text-muted">
               Máximo 5 MB (SVG bloqueado por seguridad). Toda imagen subida pasa por cuarentena y
-              re-codificación limpia en <code>media-clean/branding/</code>, o puedes apuntar a una
+              verificación limpia en <code>media-clean/branding/</code>, o puedes apuntar a una
               URL <code>https://</code> validada:
             </p>
 

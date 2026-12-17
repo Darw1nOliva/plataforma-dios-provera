@@ -98,26 +98,52 @@ function CmsWorkspaceContent() {
     setLoading(true);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
+      const models = client.models;
 
       const [
-        settingsRes,
-        schedulesRes,
-        leadersRes,
-        ministriesRes,
-        boardTermsRes,
-        newsRes,
-        usersRes,
-      ] = await Promise.all([
-        client.models.SiteSettings.get({ settingKey: 'MAIN' }),
-        client.models.WeeklySchedule.list({ limit: 200 }),
-        client.models.LeadershipMember.list({ limit: 200 }),
-        client.models.Ministry.list({ limit: 200 }),
-        client.models.MinistryBoardTerm.list({ limit: 200 }),
-        client.models.NewsEvent.list({ limit: 200 }),
-        canManageFullCms
-          ? client.models.UserProfile.list({ limit: 200 })
+        settingsSettled,
+        schedulesSettled,
+        leadersSettled,
+        ministriesSettled,
+        boardTermsSettled,
+        newsSettled,
+        usersSettled,
+      ] = await Promise.allSettled([
+        models.SiteSettings
+          ? models.SiteSettings.get({ settingKey: 'MAIN' })
+          : Promise.resolve({ data: null }),
+        models.WeeklySchedule
+          ? models.WeeklySchedule.list({ limit: 200 })
+          : Promise.resolve({ data: [] }),
+        models.LeadershipMember
+          ? models.LeadershipMember.list({ limit: 200 })
+          : Promise.resolve({ data: [] }),
+        models.Ministry
+          ? models.Ministry.list({ limit: 200 })
+          : Promise.resolve({ data: [] }),
+        models.MinistryBoardTerm
+          ? models.MinistryBoardTerm.list({ limit: 200 })
+          : Promise.resolve({ data: [] }),
+        models.NewsEvent
+          ? models.NewsEvent.list({ limit: 200 })
+          : Promise.resolve({ data: [] }),
+        canManageFullCms && models.UserProfile
+          ? models.UserProfile.list({ limit: 200 })
           : Promise.resolve({ data: [] }),
       ]);
+
+      const settingsRes =
+        settingsSettled.status === 'fulfilled' ? settingsSettled.value : { data: null };
+      const schedulesRes =
+        schedulesSettled.status === 'fulfilled' ? schedulesSettled.value : { data: [] };
+      const leadersRes =
+        leadersSettled.status === 'fulfilled' ? leadersSettled.value : { data: [] };
+      const ministriesRes =
+        ministriesSettled.status === 'fulfilled' ? ministriesSettled.value : { data: [] };
+      const boardTermsRes =
+        boardTermsSettled.status === 'fulfilled' ? boardTermsSettled.value : { data: [] };
+      const newsRes = newsSettled.status === 'fulfilled' ? newsSettled.value : { data: [] };
+      const usersRes = usersSettled.status === 'fulfilled' ? usersSettled.value : { data: [] };
 
       const s = settingsRes.data;
       if (s) {
