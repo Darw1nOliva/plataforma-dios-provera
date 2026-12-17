@@ -641,3 +641,8 @@ input[type='checkbox'] {
     animation: none;
   }
 }
+
+
+html {
+font-size: 17px;
+}
