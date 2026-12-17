@@ -98,79 +98,79 @@ const ACCENT_OPTIONS: ReadonlyArray<{
 
 }> = [
 
-  {
+    {
 
-    id: 'gold',
+      id: 'gold',
 
-    label: 'Dorado (Por defecto)',
+      label: 'Dorado (Por defecto)',
 
-    description: 'Estilo editorial actual sobre negro profundo #0A0A0A y blanco cálido',
+      description: 'Estilo editorial actual sobre negro profundo #0A0A0A y blanco cálido',
 
-    swatchHex: '#DFB963',
+      swatchHex: '#DFB963',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'crimson',
+      id: 'crimson',
 
-    label: 'Rojo Brasa',
+      label: 'Rojo Brasa',
 
-    description: 'Acento carmesí intenso sobre negro profundo #0A0A0A',
+      description: 'Acento carmesí intenso sobre negro profundo #0A0A0A',
 
-    swatchHex: '#E4323F',
+      swatchHex: '#E4323F',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'emerald',
+      id: 'emerald',
 
-    label: 'Verde Esmeralda',
+      label: 'Verde Esmeralda',
 
-    description: 'Tono esmeralda luminoso sobre negro profundo #0A0A0A',
+      description: 'Tono esmeralda luminoso sobre negro profundo #0A0A0A',
 
-    swatchHex: '#10B981',
+      swatchHex: '#10B981',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'purple',
+      id: 'purple',
 
-    label: 'Púrpura Real',
+      label: 'Púrpura Real',
 
-    description: 'Acento púrpura institucional sobre negro profundo #0A0A0A',
+      description: 'Acento púrpura institucional sobre negro profundo #0A0A0A',
 
-    swatchHex: '#7C3AED',
+      swatchHex: '#7C3AED',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'blue',
+      id: 'blue',
 
-    label: 'Azul Esmeralda',
+      label: 'Azul Esmeralda',
 
-    description: 'Azul cielo con matiz esmeralda sobre negro profundo #0A0A0A',
+      description: 'Azul cielo con matiz esmeralda sobre negro profundo #0A0A0A',
 
-    swatchHex: '#0284C7',
+      swatchHex: '#0284C7',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'ochre',
+      id: 'ochre',
 
-    label: 'Ocre Oscuro',
+      label: 'Ocre Oscuro',
 
-    description: 'Tono ámbar tierra cálido sobre negro profundo #0A0A0A',
+      description: 'Tono ámbar tierra cálido sobre negro profundo #0A0A0A',
 
-    swatchHex: '#B45309',
+      swatchHex: '#B45309',
 
-  },
+    },
 
-];
+  ];
 
 
 
@@ -184,47 +184,47 @@ const CHURCH_FONT_OPTIONS: ReadonlyArray<{
 
 }> = [
 
-  {
+    {
 
-    id: 'default',
+      id: 'default',
 
-    label: 'Instrument Serif (Por defecto)',
+      label: 'Instrument Serif (Por defecto)',
 
-    subtitle: 'Estilo editorial actual del nombre oficial',
+      subtitle: 'Estilo editorial actual del nombre oficial',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'dancing-script',
+      id: 'dancing-script',
 
-    label: 'Dancing Script',
+      label: 'Dancing Script',
 
-    subtitle: 'Caligrafía fluida y cálida',
+      subtitle: 'Caligrafía fluida y cálida',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'great-vibes',
+      id: 'great-vibes',
 
-    label: 'Great Vibes',
+      label: 'Great Vibes',
 
-    subtitle: 'Caligrafía clásica ceremonial',
+      subtitle: 'Caligrafía clásica ceremonial',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'caveat',
+      id: 'caveat',
 
-    label: 'Caveat',
+      label: 'Caveat',
 
-    subtitle: 'Trazo manuscrito orgánico y cercano',
+      subtitle: 'Trazo manuscrito orgánico y cercano',
 
-  },
+    },
 
-];
+  ];
 
 
 
@@ -238,57 +238,57 @@ const APP_FONT_OPTIONS: ReadonlyArray<{
 
 }> = [
 
-  {
+    {
 
-    id: 'default',
+      id: 'default',
 
-    label: 'Instrument Serif + Geist (Por defecto)',
+      label: 'Instrument Serif + Geist (Por defecto)',
 
-    subtitle: 'Combinación editorial actual de títulos y párrafos',
+      subtitle: 'Combinación editorial actual de títulos y párrafos',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'merriweather',
+      id: 'merriweather',
 
-    label: 'Merriweather',
+      label: 'Merriweather',
 
-    subtitle: 'Serif de alta legibilidad para lectura prolongada',
+      subtitle: 'Serif de alta legibilidad para lectura prolongada',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'open-sans',
+      id: 'open-sans',
 
-    label: 'Open Sans',
+      label: 'Open Sans',
 
-    subtitle: 'Sans-serif limpia, neutral y moderna',
+      subtitle: 'Sans-serif limpia, neutral y moderna',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'inter',
+      id: 'inter',
 
-    label: 'Inter',
+      label: 'Inter',
 
-    subtitle: 'Tipografía geométrica optimizada para pantallas',
+      subtitle: 'Tipografía geométrica optimizada para pantallas',
 
-  },
+    },
 
-  {
+    {
 
-    id: 'libre-baskerville',
+      id: 'libre-baskerville',
 
-    label: 'Libre Baskerville',
+      label: 'Libre Baskerville',
 
-    subtitle: 'Serif clásica tradicional con contraste elegante',
+      subtitle: 'Serif clásica tradicional con contraste elegante',
 
-  },
+    },
 
-];
+  ];
 
 
 
@@ -764,15 +764,13 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
 
         <div
 
-          className={`rounded-2xl p-4 border flex items-start gap-2.5 text-xs sm:text-sm ${
-
-            feedback.type === 'success'
+          className={`rounded-2xl p-4 border flex items-start gap-2.5 text-xs sm:text-sm ${feedback.type === 'success'
 
               ? 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 [[data-theme=light]_&]:text-emerald-800'
 
               : 'bg-rose-500/10 border-rose-500/35 text-rose-300 [[data-theme=light]_&]:text-rose-800'
 
-          }`}
+            }`}
 
         >
 
@@ -1058,15 +1056,13 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
 
                 onClick={() => setMottoMode('NATIONAL_AD')}
 
-                className={`p-3 rounded-2xl border text-left transition ${
-
-                  mottoMode === 'NATIONAL_AD'
+                className={`p-3 rounded-2xl border text-left transition ${mottoMode === 'NATIONAL_AD'
 
                     ? 'bg-accent-soft border-accent text-crema'
 
                     : 'bg-surface border-linea text-muted hover:text-crema'
 
-                }`}
+                  }`}
 
               >
 
@@ -1088,15 +1084,13 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
 
                 onClick={() => setMottoMode('CUSTOM')}
 
-                className={`p-3 rounded-2xl border text-left transition ${
-
-                  mottoMode === 'CUSTOM'
+                className={`p-3 rounded-2xl border text-left transition ${mottoMode === 'CUSTOM'
 
                     ? 'bg-accent-soft border-accent text-crema'
 
                     : 'bg-surface border-linea text-muted hover:text-crema'
 
-                }`}
+                  }`}
 
               >
 
@@ -1244,15 +1238,13 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
 
                     onClick={() => handleAccentSelect(option.id)}
 
-                    className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2.5 ${
-
-                      active
+                    className={`p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2.5 ${active
 
                         ? 'bg-accent-soft border-accent text-crema'
 
                         : 'bg-surface border-linea text-warm hover:border-accent'
 
-                    }`}
+                      }`}
 
                   >
 
@@ -1285,213 +1277,113 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
             </div>
 
           </div>
-
-
-
-          {/* 2. Tipografía exclusiva para el Nombre de la Iglesia */}
-
+          
+{/* 2. Tipografía exclusiva para el Nombre de la Iglesia + Vista previa del Encabezado */}
           <div className="editorial-card-static rounded-3xl p-5 sm:p-6 space-y-4">
-
             <div className="flex items-center gap-2">
-
               <Type className="w-4 h-4 text-accent" />
-
               <h3 className="font-serif text-xl text-crema">
-
                 Tipografía del Nombre de la Iglesia
-
               </h3>
-
             </div>
-
             <p className="text-xs text-muted leading-relaxed">
-
               Aplica únicamente al nombre oficial de la congregación en la portada y en los
-
               encabezados institucionales.
-
             </p>
-
-
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-
               {CHURCH_FONT_OPTIONS.map((fontOpt) => {
-
                 const active = selectedChurchFont === fontOpt.id;
-
                 return (
-
                   <button
-
                     key={fontOpt.id}
-
                     type="button"
-
                     onClick={() => handleChurchFontSelect(fontOpt.id)}
-
                     className={`p-3 rounded-2xl border text-left transition ${
-
                       active
-
                         ? 'bg-accent-soft border-accent text-crema'
-
                         : 'bg-surface border-linea text-warm hover:border-accent'
-
                     }`}
-
                   >
-
                     <p className="text-xs font-semibold">{fontOpt.label}</p>
-
                     <p className="text-[10px] text-muted mt-0.5">{fontOpt.subtitle}</p>
-
                   </button>
-
                 );
-
               })}
-
             </div>
 
+            <div className="pt-3 border-t border-linea space-y-2">
+              <p className="text-xs font-semibold text-warm px-1">
+                Vista previa en vivo — Encabezado Oficial:
+              </p>
+              <OfficialReportHeader
+                reportTitle="Informe Institucional de Muestra"
+                reportSubtitle="Encabezado oficial automático"
+                churchNameOverride={churchName || OFFICIAL_CHURCH_NAME}
+                cityOverride={city || 'Honduras'}
+                logoResolvedUrlOverride={resolvedLogoPreview}
+              />
+            </div>
           </div>
 
-
-
-          {/* 3. Tipografía global para Títulos y Párrafos */}
-
+          {/* 3. Tipografía global para Títulos y Párrafos + Ejemplo de lectura */}
           <div className="editorial-card-static rounded-3xl p-5 sm:p-6 space-y-4">
-
             <div className="flex items-center gap-2">
-
               <Type className="w-4 h-4 text-accent" />
-
               <h3 className="font-serif text-xl text-crema">
-
                 Tipografía Global (Títulos y Párrafos)
-
               </h3>
-
             </div>
-
             <p className="text-xs text-muted leading-relaxed">
-
               Actualiza los títulos y párrafos en toda la aplicación, conservando los números KPI y
-
               etiquetas superiores.
-
             </p>
-
-
 
             <div className="space-y-2">
-
               {APP_FONT_OPTIONS.map((fontOpt) => {
-
                 const active = selectedAppFont === fontOpt.id;
-
                 return (
-
                   <button
-
                     key={fontOpt.id}
-
                     type="button"
-
                     onClick={() => handleAppFontSelect(fontOpt.id)}
-
                     className={`w-full p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 ${
-
                       active
-
                         ? 'bg-accent-soft border-accent text-crema'
-
                         : 'bg-surface border-linea text-warm hover:border-accent'
-
                     }`}
-
                   >
-
                     <div>
-
                       <p className="text-xs font-semibold">{fontOpt.label}</p>
-
                       <p className="text-[10px] text-muted mt-0.5">{fontOpt.subtitle}</p>
-
                     </div>
-
                     {active && (
-
                       <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-accent text-white shrink-0">
-
                         Activa
-
                       </span>
-
                     )}
-
                   </button>
-
                 );
-
               })}
-
             </div>
 
-          </div>
-
-
-
-          {/* 4. Vista previa en vivo */}
-
-          <div className="space-y-2">
-
-            <p className="text-xs font-semibold text-warm px-1">
-
-              Vista previa en vivo — Encabezado Oficial y Tipografía General:
-
-            </p>
-
-            <OfficialReportHeader
-
-              reportTitle="Informe Institucional de Muestra"
-
-              reportSubtitle="Encabezado oficial automático"
-
-              churchNameOverride={churchName || OFFICIAL_CHURCH_NAME}
-
-              cityOverride={city || 'Honduras'}
-
-              logoResolvedUrlOverride={resolvedLogoPreview}
-
-            />
-
-            <div className="editorial-card-static rounded-2xl p-4 space-y-1">
-
-              <h4 className="editorial-title text-xl">
-
-                Ejemplo de Título y <em>Acento Editorial</em>
-
-              </h4>
-
-              <p className="text-xs text-muted leading-relaxed">
-
-                Así se visualizarán los párrafos, comunicados y secciones informativas en toda la
-
-                aplicación al guardar tu configuración.
-
+            <div className="pt-3 border-t border-linea space-y-1">
+              <p className="text-[11px] font-semibold text-warm">
+                Vista previa en vivo — Tipografía Global:
               </p>
-
+              <div className="rounded-2xl bg-surface border border-linea p-4 space-y-1">
+                <h4 className="editorial-title text-xl">
+                  Ejemplo de Título y <em>Acento Editorial</em>
+                </h4>
+                <p className="text-xs text-muted leading-relaxed">
+                  Así se visualizarán los párrafos, comunicados y secciones informativas en toda la
+                  aplicación al guardar tu configuración.
+                </p>
+              </div>
             </div>
-
           </div>
-
         </div>
-
       </form>
-
     </div>
-
   );
-
 }
