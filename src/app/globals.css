@@ -221,6 +221,10 @@
   view-transition-name: header;
 }
 
+.public-subheader-vt {
+  view-transition-name: subheader;
+}
+
 @keyframes vtCrossfadeOut {
   from {
     opacity: 1;
@@ -250,7 +254,9 @@
 }
 
 ::view-transition-old(header),
-::view-transition-new(header) {
+::view-transition-new(header),
+::view-transition-old(subheader),
+::view-transition-new(subheader) {
   animation: none;
   mix-blend-mode: normal;
 }
@@ -597,5 +603,41 @@ input[type='checkbox'] {
   .no-print,
   #global-ambient-bg {
     display: none !important;
+  }
+}
+
+
+/* Transición suave (Crossfade) y anclaje del Portal Público */
+@keyframes portalCrossfadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.portal-crossfade-view {
+  animation: portalCrossfadeIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.portal-section-anchor {
+  scroll-margin-top: 7.5rem;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-crossfade-view {
+    animation: none;
   }
 }
