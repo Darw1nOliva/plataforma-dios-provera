@@ -1162,7 +1162,7 @@ export const handler = async (event: AppSyncEvent) => {
 
   // =========================================================
 
-  if (fieldName === 'deleteNewsEvent') {
+  if (fieldName === 'removeNewsEvent' || fieldName === 'deleteNewsEvent')  {
 
     if (!isCentralAdmin) {
 

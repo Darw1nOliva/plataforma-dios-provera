@@ -180,7 +180,7 @@ export function CmsNewsEventsTab({
     setBusyId(newsId);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
-      const { data, errors } = await client.mutations.deleteNewsEvent({ newsId });
+      const { data, errors } = await client.mutations.removeNewsEvent({ newsId });
       if (errors?.length || !data?.ok) {
         setFeedback({
           type: 'error',

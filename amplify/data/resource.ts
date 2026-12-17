@@ -534,14 +534,10 @@ const schema = a.schema({
 
 
 
-  deleteNewsEvent: a
-
+  removeNewsEvent: a
     .mutation()
-
     .arguments({
-
       newsId: a.id().required(),
-
     })
 
     .returns(a.ref('CmsActionResult'))
