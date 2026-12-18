@@ -78,3 +78,28 @@ Desktop.ini
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# Configuración de npm con tokens
+.npmrc
+.yarnrc.yml
+
+# Otras llaves y cuentas de servicio
+*.p8
+*.ppk
+id_rsa*
+id_ed25519*
+service-account*.json
+*-key.json
+
+# Exportaciones con datos personales (miembros, ofrendas, contactos)
+*.csv
+*.xls
+*.xlsx
+
+# Cachés
+.eslintcache
+.turbo/
+.cache/
+
+# Variables de Vercel y otros
+.dev.vars
