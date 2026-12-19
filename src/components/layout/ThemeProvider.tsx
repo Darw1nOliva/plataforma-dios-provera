@@ -36,6 +36,14 @@ interface ThemeContextValue {
   setAppFont: (next: AppFontPreset) => void;
 }
 
+interface ThemeProviderProps {
+  children: ReactNode;
+  initialAccent?: AccentPreset;
+  initialChurchFont?: ChurchNameFontPreset;
+  initialAppFont?: AppFontPreset;
+  initialFromServer?: boolean;
+}
+
 const THEME_STORAGE_KEY = 'idp_theme_mode_v1';
 const ACCENT_STORAGE_KEY = 'idp_institutional_accent_v1';
 const CHURCH_FONT_STORAGE_KEY = 'idp_church_font_v1';
@@ -89,11 +97,17 @@ const ThemeContext = createContext<ThemeContextValue>({
   setAppFont: () => {},
 });
 
-export function ThemeProvider({ children }: { children: ReactNode }) {
+export function ThemeProvider({
+  children,
+  initialAccent = 'gold',
+  initialChurchFont = 'default',
+  initialAppFont = 'default',
+  initialFromServer = false,
+}: ThemeProviderProps) {
   const [theme, setThemeState] = useState<ThemeMode>('dark');
-  const [accent, setAccentState] = useState<AccentPreset>('gold');
-  const [churchFont, setChurchFontState] = useState<ChurchNameFontPreset>('default');
-  const [appFont, setAppFontState] = useState<AppFontPreset>('default');
+  const [accent, setAccentState] = useState<AccentPreset>(initialAccent);
+  const [churchFont, setChurchFontState] = useState<ChurchNameFontPreset>(initialChurchFont);
+  const [appFont, setAppFontState] = useState<AppFontPreset>(initialAppFont);
 
   const applyDomAttributes = useCallback(
     (
@@ -122,65 +136,82 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
-    const initialTheme: ThemeMode = savedTheme === 'light' ? 'light' : 'dark';
+    const resolvedTheme: ThemeMode = savedTheme === 'light' ? 'light' : 'dark';
 
-    const savedAccent = window.localStorage.getItem(ACCENT_STORAGE_KEY);
-    const initialAccent: AccentPreset = isValidAccentPreset(savedAccent) ? savedAccent : 'gold';
+    // Si SSR ya entregó la identidad institucional fresca desde DynamoDB, prevalece sobre localStorage
+    let resolvedAccent: AccentPreset = initialAccent;
+    let resolvedChurchFont: ChurchNameFontPreset = initialChurchFont;
+    let resolvedAppFont: AppFontPreset = initialAppFont;
 
-    const savedChurchFont = window.localStorage.getItem(CHURCH_FONT_STORAGE_KEY);
-    const initialChurchFont: ChurchNameFontPreset = isValidChurchFontPreset(savedChurchFont)
-      ? savedChurchFont
-      : 'default';
+    if (initialFromServer) {
+      window.localStorage.setItem(ACCENT_STORAGE_KEY, initialAccent);
+      window.localStorage.setItem(CHURCH_FONT_STORAGE_KEY, initialChurchFont);
+      window.localStorage.setItem(APP_FONT_STORAGE_KEY, initialAppFont);
+    } else {
+      const savedAccent = window.localStorage.getItem(ACCENT_STORAGE_KEY);
+      if (isValidAccentPreset(savedAccent)) resolvedAccent = savedAccent;
 
-    const savedAppFont = window.localStorage.getItem(APP_FONT_STORAGE_KEY);
-    const initialAppFont: AppFontPreset = isValidAppFontPreset(savedAppFont)
-      ? savedAppFont
-      : 'default';
+      const savedChurchFont = window.localStorage.getItem(CHURCH_FONT_STORAGE_KEY);
+      if (isValidChurchFontPreset(savedChurchFont)) resolvedChurchFont = savedChurchFont;
 
-    applyDomAttributes(initialTheme, initialAccent, initialChurchFont, initialAppFont);
+      const savedAppFont = window.localStorage.getItem(APP_FONT_STORAGE_KEY);
+      if (isValidAppFontPreset(savedAppFont)) resolvedAppFont = savedAppFont;
+    }
+
+    applyDomAttributes(resolvedTheme, resolvedAccent, resolvedChurchFont, resolvedAppFont);
 
     let cancelled = false;
     queueMicrotask(() => {
       if (cancelled) return;
-      setThemeState(initialTheme);
-      setAccentState(initialAccent);
-      setChurchFontState(initialChurchFont);
-      setAppFontState(initialAppFont);
+      setThemeState(resolvedTheme);
+      if (!initialFromServer) {
+        setAccentState(resolvedAccent);
+        setChurchFontState(resolvedChurchFont);
+        setAppFontState(resolvedAppFont);
+      }
     });
 
-    // Sincronizar color de acento y tipografías institucionales desde SiteSettings
-    void (async () => {
-      try {
-        const client = generateClient<Schema>({ authMode: 'apiKey' });
-        const { data } = await client.models.SiteSettings.get({ settingKey: 'MAIN' });
-        if (cancelled || !data) return;
+    // Solo realiza consulta en cliente si SSR no pudo cargar SiteSettings (fallback resiliente)
+    if (!initialFromServer) {
+      void (async () => {
+        try {
+          const client = generateClient<Schema>({ authMode: 'apiKey' });
+          const { data } = await client.models.SiteSettings.get({ settingKey: 'MAIN' });
+          if (cancelled || !data) return;
 
-        const remoteAccent = data.accentColor
-          ? schemaAccentToCss(data.accentColor)
-          : initialAccent;
-        const remoteChurchFont = data.churchNameFont
-          ? schemaChurchFontToCss(data.churchNameFont)
-          : initialChurchFont;
-        const remoteAppFont = data.appFont ? schemaAppFontToCss(data.appFont) : initialAppFont;
+          const remoteAccent = data.accentColor
+            ? schemaAccentToCss(data.accentColor)
+            : resolvedAccent;
+          const remoteChurchFont = data.churchNameFont
+            ? schemaChurchFontToCss(data.churchNameFont)
+            : resolvedChurchFont;
+          const remoteAppFont = data.appFont ? schemaAppFontToCss(data.appFont) : resolvedAppFont;
 
-        setAccentState(remoteAccent);
-        setChurchFontState(remoteChurchFont);
-        setAppFontState(remoteAppFont);
+          setAccentState(remoteAccent);
+          setChurchFontState(remoteChurchFont);
+          setAppFontState(remoteAppFont);
 
-        window.localStorage.setItem(ACCENT_STORAGE_KEY, remoteAccent);
-        window.localStorage.setItem(CHURCH_FONT_STORAGE_KEY, remoteChurchFont);
-        window.localStorage.setItem(APP_FONT_STORAGE_KEY, remoteAppFont);
+          window.localStorage.setItem(ACCENT_STORAGE_KEY, remoteAccent);
+          window.localStorage.setItem(CHURCH_FONT_STORAGE_KEY, remoteChurchFont);
+          window.localStorage.setItem(APP_FONT_STORAGE_KEY, remoteAppFont);
 
-        applyDomAttributes(initialTheme, remoteAccent, remoteChurchFont, remoteAppFont);
-      } catch {
-        // Mantiene fallback local si SiteSettings aún no está inicializado
-      }
-    })();
+          applyDomAttributes(resolvedTheme, remoteAccent, remoteChurchFont, remoteAppFont);
+        } catch {
+          // Mantiene fallback local si SiteSettings aún no está inicializado
+        }
+      })();
+    }
 
     return () => {
       cancelled = true;
     };
-  }, [applyDomAttributes]);
+  }, [
+    applyDomAttributes,
+    initialAccent,
+    initialAppFont,
+    initialChurchFont,
+    initialFromServer,
+  ]);
 
   // Evita que Next.js borre los atributos globales de <html> al navegar entre páginas
   useEffect(() => {

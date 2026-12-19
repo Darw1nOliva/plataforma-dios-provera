@@ -1,6 +1,7 @@
+/* eslint-disable @next/next/no-img-element */
 'use client';
 
-import { useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Plus,
   Layers,
@@ -10,7 +11,6 @@ import {
   CheckCircle2,
   AlertTriangle,
   Users,
-  Upload,
   X,
   UserPlus,
   Trash2,
@@ -20,6 +20,7 @@ import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
+import { EntityFileField } from '@/components/shared/EntityFileField';
 import type {
   BoardMemberEntry,
   MinistryBoardTermRecord,
@@ -27,7 +28,8 @@ import type {
   MinistryStatus,
 } from '@/lib/cms/types';
 import { slugifyMinistry } from '@/lib/cms/defaults';
-import { uploadSanitizedImage } from '@/lib/cms/media';
+import { isValidHttpsUrl, resolveMediaUrl } from '@/lib/cms/media';
+import { syncEntityFileReference } from '@/lib/files/fileManagerService';
 
 interface DirectoryUserOption {
   userId: string;
@@ -75,9 +77,10 @@ export function CmsMinistriesTab({
   const [minName, setMinName] = useState('');
   const [minDescription, setMinDescription] = useState('');
   const [minScheduleInfo, setMinScheduleInfo] = useState('');
+  const [minCoverFileId, setMinCoverFileId] = useState<string | null>(null);
   const [minCoverKey, setMinCoverKey] = useState<string | null>(null);
+  const [minCoverUrl, setMinCoverUrl] = useState('');
   const [minStatus, setMinStatus] = useState<MinistryStatus>('ACTIVE');
-  const [uploadingCover, setUploadingCover] = useState(false);
   const [busy, setBusy] = useState(false);
 
   // Modal Directiva por Período
@@ -90,6 +93,7 @@ export function CmsMinistriesTab({
   const [positionTitle, setPositionTitle] = useState('');
   const [draftMembers, setDraftMembers] = useState<BoardMemberEntry[]>([]);
 
+  const [coverPreviews, setCoverPreviews] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const sortedMinistries = useMemo(
@@ -97,12 +101,37 @@ export function CmsMinistriesTab({
     [ministries]
   );
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const nextMap: Record<string, string> = {};
+      await Promise.all(
+        sortedMinistries.map(async (m) => {
+          if (!m.coverFileId && !m.coverKey && !m.coverUrl) return;
+          const resolved = await resolveMediaUrl({
+            fileId: m.coverFileId ?? null,
+            key: m.coverKey,
+            url: m.coverUrl ?? null,
+            preferAuthenticated: true,
+          });
+          if (resolved) nextMap[m.id] = resolved;
+        })
+      );
+      if (!cancelled) setCoverPreviews(nextMap);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [sortedMinistries]);
+
   const openNewMinistryModal = () => {
     setEditingMinistry(null);
     setMinName('');
     setMinDescription('');
     setMinScheduleInfo('');
+    setMinCoverFileId(null);
     setMinCoverKey(null);
+    setMinCoverUrl('');
     setMinStatus('ACTIVE');
     setMinistryModalOpen(true);
   };
@@ -112,28 +141,11 @@ export function CmsMinistriesTab({
     setMinName(m.name);
     setMinDescription(m.shortDescription);
     setMinScheduleInfo(m.scheduleInfo);
+    setMinCoverFileId(m.coverFileId ?? null);
     setMinCoverKey(m.coverKey);
+    setMinCoverUrl(m.coverUrl ?? '');
     setMinStatus(m.status);
     setMinistryModalOpen(true);
-  };
-
-  const handleCoverUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    setUploadingCover(true);
-    try {
-      const { cleanKey } = await uploadSanitizedImage(file, 'ministries');
-      setMinCoverKey(cleanKey);
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'No se pudo subir la imagen del ministerio.',
-      });
-    } finally {
-      setUploadingCover(false);
-    }
   };
 
   const handleSaveMinistry = async (e: FormEvent<HTMLFormElement>) => {
@@ -143,11 +155,26 @@ export function CmsMinistriesTab({
     const cleanName = minName.trim();
     if (cleanName.length < 2) return;
 
+    const trimmedCoverUrl = minCoverUrl.trim();
+    if (trimmedCoverUrl.length > 0 && !isValidHttpsUrl(trimmedCoverUrl)) {
+      setFeedback({
+        type: 'error',
+        text: 'La URL externa de portada debe iniciar con https:// y apuntar a un dominio público válido.',
+      });
+      return;
+    }
+
+    const finalCoverFileId = trimmedCoverUrl ? null : minCoverFileId;
+    const finalCoverKey = trimmedCoverUrl ? null : minCoverKey;
+    const finalCoverUrl = trimmedCoverUrl || null;
+
     setBusy(true);
     setFeedback(null);
 
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
+      let savedMinistryId: string | null = null;
+      let successMessage = '';
 
       if (editingMinistry) {
         const res = await client.models.Ministry.update({
@@ -155,15 +182,15 @@ export function CmsMinistriesTab({
           name: cleanName,
           shortDescription: minDescription.trim() || null,
           scheduleInfo: minScheduleInfo.trim() || null,
-          coverKey: minCoverKey,
+          coverFileId: finalCoverFileId,
+          coverKey: finalCoverKey,
+          coverUrl: finalCoverUrl,
           status: minStatus,
           updatedBy: session.email,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
-        setFeedback({
-          type: 'success',
-          text: `Ministerio «${cleanName}» actualizado correctamente.`,
-        });
+        savedMinistryId = editingMinistry.id;
+        successMessage = `Ministerio «${cleanName}» actualizado correctamente.`;
       } else {
         const baseSlug = slugifyMinistry(cleanName);
         const slugExists = sortedMinistries.some((m) => m.slug === baseSlug);
@@ -180,19 +207,35 @@ export function CmsMinistriesTab({
           name: cleanName,
           shortDescription: minDescription.trim() || null,
           scheduleInfo: minScheduleInfo.trim() || null,
-          coverKey: minCoverKey,
+          coverFileId: finalCoverFileId,
+          coverKey: finalCoverKey,
+          coverUrl: finalCoverUrl,
           sortOrder: nextOrder,
           status: minStatus,
           createdBy: session.email,
           updatedBy: session.email,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
-        setFeedback({
-          type: 'success',
-          text: `Ministerio «${cleanName}» creado y habilitado con su subpágina departamental (/admin/ministerios/${uniqueSlug}).`,
-        });
+        savedMinistryId = res.data?.id ?? null;
+        successMessage = `Ministerio «${cleanName}» creado y habilitado con su subpágina departamental (/admin/ministerios/${uniqueSlug}).`;
       }
 
+      // Sincroniza o desvincula la referencia en FileReference (nunca toca ni borra el archivo original)
+      if (savedMinistryId) {
+        const syncRes = await syncEntityFileReference({
+          module: 'MINISTRY',
+          entityType: 'Ministry',
+          entityId: savedMinistryId,
+          fieldName: 'coverFileId',
+          entityLabel: cleanName,
+          fileId: finalCoverFileId,
+        });
+        if (!syncRes.ok) {
+          successMessage += ` (Nota: no se pudo sincronizar el índice de referencia: ${syncRes.message})`;
+        }
+      }
+
+      setFeedback({ type: 'success', text: successMessage });
       setMinistryModalOpen(false);
       setEditingMinistry(null);
       await onRefresh();
@@ -285,7 +328,6 @@ export function CmsMinistriesTab({
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
 
-      // Archivar como HISTORICAL las directivas previamente activas de este ministerio para conservar historial
       const previousActiveTerms = boardTerms.filter(
         (t) => t.ministryId === boardModalMinistry.id && t.status === 'ACTIVE'
       );
@@ -388,6 +430,7 @@ export function CmsMinistriesTab({
             const historicalCount = termsForMinistry.filter(
               (t) => t.status === 'HISTORICAL'
             ).length;
+            const coverSrc = coverPreviews[m.id];
 
             return (
               <article
@@ -396,11 +439,20 @@ export function CmsMinistriesTab({
               >
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h3 className="font-serif text-2xl text-crema">{m.name}</h3>
-                      <p className="text-[11px] font-mono text-muted">
-                        /admin/ministerios/{m.slug}
-                      </p>
+                    <div className="flex items-center gap-3 min-w-0">
+                      {coverSrc && (
+                        <img
+                          src={coverSrc}
+                          alt={m.name}
+                          className="w-12 h-12 rounded-2xl object-cover border border-linea shrink-0 bg-charcoal"
+                        />
+                      )}
+                      <div className="min-w-0">
+                        <h3 className="font-serif text-2xl text-crema truncate">{m.name}</h3>
+                        <p className="text-[11px] font-mono text-muted truncate">
+                          /admin/ministerios/{m.slug}
+                        </p>
+                      </div>
                     </div>
                     <span
                       className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase shrink-0 ${st.className}`}
@@ -523,7 +575,7 @@ export function CmsMinistriesTab({
           aria-modal="true"
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
         >
-          <div className="w-full max-w-lg editorial-card-static rounded-3xl p-6 sm:p-7 space-y-5 my-8">
+          <div className="w-full max-w-lg editorial-card-static rounded-3xl p-6 sm:p-7 space-y-5 my-8 max-h-[90vh] overflow-y-auto">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <p className="eyebrow">Sección 2.4 · Catálogo Institucional</p>
@@ -609,25 +661,29 @@ export function CmsMinistriesTab({
                 </div>
               </div>
 
-              <div className="rounded-2xl p-3.5 bg-charcoal border border-linea flex items-center justify-between gap-3">
-                <div className="text-xs">
-                  <p className="font-semibold text-crema">Imagen Representativa (Opcional)</p>
-                  <p className="text-[11px] text-muted">
-                    {minCoverKey ? `S3 sanitizada: ${minCoverKey}` : 'JPEG, PNG o WebP (máx. 5 MB)'}
-                  </p>
-                </div>
-                <label className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 cursor-pointer shrink-0">
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploadingCover ? 'Subiendo...' : 'Subir'}
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    disabled={uploadingCover}
-                    onChange={handleCoverUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              {/* Selector Centralizado de Logo / Portada del Ministerio */}
+              <EntityFileField
+                label="Logo / Imagen Representativa (Opcional)"
+                helperText="Elige desde la biblioteca o sube SVG, JPG, PNG o WebP. «Quitar imagen» solo desvincula esta referencia sin borrar el archivo original."
+                value={{
+                  fileId: minCoverFileId,
+                  storageKey: minCoverKey,
+                  externalUrl: minCoverUrl,
+                }}
+                onChange={(next) => {
+                  setMinCoverFileId(next.fileId);
+                  setMinCoverKey(next.storageKey);
+                  setMinCoverUrl(next.externalUrl ?? '');
+                }}
+                allowedCategories={['IMAGE']}
+                allowExternalUrl
+                externalUrlPlaceholder="Opcional: https://dominio-seguro.org/ministerio.webp"
+                defaultUploadVisibility="PUBLIC_PORTAL"
+                publicPortalField
+                removeButtonLabel="Quitar imagen"
+                disabled={busy}
+                compact
+              />
 
               <div className="flex justify-end gap-3 pt-2">
                 <button
@@ -639,7 +695,7 @@ export function CmsMinistriesTab({
                 </button>
                 <button
                   type="submit"
-                  disabled={busy || uploadingCover}
+                  disabled={busy}
                   className="px-5 py-2 rounded-full bg-accent text-white text-xs sm:text-sm font-semibold hover-bg-accent disabled:opacity-50"
                 >
                   {busy ? 'Guardando...' : 'Guardar Ministerio'}
@@ -713,7 +769,6 @@ export function CmsMinistriesTab({
                 </div>
               </div>
 
-              {/* Agregar integrante desde UserProfile */}
               <div className="rounded-2xl p-4 bg-charcoal border border-linea space-y-3">
                 <p className="text-xs font-semibold text-crema">
                   Integrantes de Directiva (basado en usuarios registrados)

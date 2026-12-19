@@ -1,3 +1,4 @@
+
 import type { NextConfig } from 'next';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -25,9 +26,10 @@ const ContentSecurityPolicy = [
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''} https://challenges.cloudflare.com`,
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
-   "img-src 'self' data: blob: https://*.amazonaws.com https://raw.githubusercontent.com",
+  "img-src 'self' data: blob: https://*.amazonaws.com https://raw.githubusercontent.com",
   `connect-src 'self'${isDev ? ' ws: wss:' : ''} https://*.amazonaws.com wss://*.amazonaws.com https://*.amazoncognito.com https://challenges.cloudflare.com`,
-  "frame-src https://challenges.cloudflare.com",
+  "frame-src 'self' blob: https://challenges.cloudflare.com",
+  "object-src 'self' blob:",
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

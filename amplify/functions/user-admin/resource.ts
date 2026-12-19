@@ -3,6 +3,7 @@ import { defineFunction, secret } from '@aws-amplify/backend';
 export const userAdmin = defineFunction({
   name: 'user-admin',
   entry: './handler.ts',
+  runtime: 24,
   // Asignada al stack de data para evitar dependencias circulares con AppSync/DynamoDB
   resourceGroupName: 'data',
   timeoutSeconds: 25,

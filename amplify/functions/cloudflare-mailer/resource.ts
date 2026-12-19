@@ -3,6 +3,7 @@ import { defineFunction, secret } from '@aws-amplify/backend';
 export const cloudflareMailer = defineFunction({
   name: 'cloudflare-mailer',
   entry: './handler.ts',
+  runtime: 24,
   timeoutSeconds: 15,
   environment: {
     CLOUDFLARE_ACCOUNT_ID: secret('CLOUDFLARE_ACCOUNT_ID'),

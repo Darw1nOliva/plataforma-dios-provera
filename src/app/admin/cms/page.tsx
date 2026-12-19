@@ -11,6 +11,7 @@ import {
   Newspaper,
   Lock,
   RefreshCw,
+  AlertTriangle,
 } from 'lucide-react';
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
@@ -88,6 +89,7 @@ function CmsWorkspaceContent() {
   const [newsList, setNewsList] = useState<NewsEventRecord[]>([]);
   const [directoryUsers, setDirectoryUsers] = useState<DirectoryUserSummary[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadAllCmsData = useCallback(async () => {
     if (!session || (!canManageFullCms && !canManageNews)) {
@@ -96,6 +98,7 @@ function CmsWorkspaceContent() {
     }
 
     setLoading(true);
+    setLoadError(null);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const models = client.models;
@@ -132,6 +135,22 @@ function CmsWorkspaceContent() {
           : Promise.resolve({ data: [] }),
       ]);
 
+      const settledResults = [
+        settingsSettled,
+        schedulesSettled,
+        leadersSettled,
+        ministriesSettled,
+        boardTermsSettled,
+        newsSettled,
+        usersSettled,
+      ];
+      const rejectedCount = settledResults.filter((r) => r.status === 'rejected').length;
+      if (rejectedCount > 0) {
+        setLoadError(
+          'Algunas secciones del CMS no pudieron sincronizarse por completo. Puedes reintentar con «Sincronizar CMS».'
+        );
+      }
+
       const settingsRes =
         settingsSettled.status === 'fulfilled' ? settingsSettled.value : { data: null };
       const schedulesRes =
@@ -154,6 +173,7 @@ function CmsWorkspaceContent() {
           currencyCode: s.currencyCode ?? 'HNL',
           currencySymbol: s.currencySymbol ?? 'L.',
           timezone: s.timezone ?? 'America/Tegucigalpa',
+          logoFileId: s.logoFileId ?? null,
           logoKey: s.logoKey ?? null,
           logoUrl: s.logoUrl ?? null,
           motto: s.motto ?? DEFAULT_SITE_SETTINGS.motto,
@@ -233,6 +253,7 @@ function CmsWorkspaceContent() {
               ? item.category
               : 'PASTOR_PRINCIPAL',
           bio: item.bio ?? '',
+          photoFileId: item.photoFileId ?? null,
           photoKey: item.photoKey ?? null,
           photoUrl: item.photoUrl ?? null,
           sortOrder: item.sortOrder,
@@ -249,7 +270,9 @@ function CmsWorkspaceContent() {
           name: item.name,
           shortDescription: item.shortDescription ?? '',
           scheduleInfo: item.scheduleInfo ?? '',
+          coverFileId: item.coverFileId ?? null,
           coverKey: item.coverKey ?? null,
+          coverUrl: item.coverUrl ?? null,
           sortOrder: item.sortOrder,
           status:
             item.status === 'INACTIVE' || item.status === 'ARCHIVED' ? item.status : 'ACTIVE',
@@ -292,6 +315,11 @@ function CmsWorkspaceContent() {
           ministryId: item.ministryId ?? null,
           ministryName: item.ministryName ?? null,
           summary: item.summary,
+          imageFileId: item.imageFileId ?? null,
+          imageKey: item.imageKey ?? null,
+          imageUrl: item.imageUrl ?? null,
+          attachmentFileId: item.attachmentFileId ?? null,
+          canvaUrl: item.canvaUrl ?? null,
           isPinned: Boolean(item.isPinned),
           status: item.status === 'ARCHIVED' ? 'ARCHIVED' : 'PUBLISHED',
           authorUserId: item.authorUserId,
@@ -314,6 +342,9 @@ function CmsWorkspaceContent() {
       );
     } catch (err) {
       console.error('[CMS_LOAD_ALL_ERROR]', err);
+      setLoadError(
+        'No se pudieron cargar los datos del CMS. Verifica tu conexión y presiona «Sincronizar CMS».'
+      );
     } finally {
       setLoading(false);
     }
@@ -421,6 +452,13 @@ function CmsWorkspaceContent() {
             );
           })}
       </div>
+
+      {loadError && (
+        <div className="rounded-2xl p-3.5 border bg-rose-500/10 border-rose-500/35 text-rose-300 [[data-theme=light]_&]:text-rose-800 flex items-start gap-2 text-xs">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span>{loadError}</span>
+        </div>
+      )}
 
       {loading ? (
         <div className="editorial-card-static rounded-3xl p-12 text-center text-sm text-muted">

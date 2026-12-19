@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Church,
   CalendarClock,
@@ -19,14 +19,24 @@ import {
   ShieldCheck,
   ArrowRight,
   Home,
+  Paperclip,
+  Download,
+  Loader2,
+  Palette,
+  AlertTriangle,
 } from 'lucide-react';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
+import { useAuth } from '@/components/auth/AuthProvider';
 import {
   LEADERSHIP_CATEGORY_META,
   OFFICIAL_GOOGLE_MAPS_URL,
   resolveEffectiveMotto,
 } from '@/lib/cms/defaults';
-import { buildWhatsappHref, isValidHttpsUrl, resolveMediaUrl } from '@/lib/cms/media';
+import { buildWhatsappHref, isValidHttpsUrl } from '@/lib/cms/media';
+import {
+  downloadStoredFile,
+  resolveEntityMediaUrl,
+} from '@/lib/files/fileManagerService';
 import type {
   LeadershipMemberRecord,
   MinistryRecord,
@@ -71,10 +81,17 @@ export function PublicPortalView({
   ministries,
   news,
 }: PublicPortalViewProps) {
+  const { session } = useAuth();
+  const isAuthenticated = Boolean(session);
+
   const [activeView, setActiveView] = useState<PublicSectionId>('inicio');
+  const [newsCategoryFilter, setNewsCategoryFilter] = useState<string>('ALL');
   const [logoSrc, setLogoSrc] = useState<string | null>(null);
   const [leaderPhotos, setLeaderPhotos] = useState<Record<string, string>>({});
   const [ministryCovers, setMinistryCovers] = useState<Record<string, string>>({});
+  const [newsImages, setNewsImages] = useState<Record<string, string>>({});
+  const [downloadingNewsId, setDownloadingNewsId] = useState<string | null>(null);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
 
   useEffect(() => {
     const syncFromHash = () => {
@@ -84,51 +101,120 @@ export function PublicPortalView({
       }
     };
 
-    syncFromHash();
+    const timer = window.setTimeout(syncFromHash, 0);
     window.addEventListener('hashchange', syncFromHash);
-    return () => window.removeEventListener('hashchange', syncFromHash);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('hashchange', syncFromHash);
+    };
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+
     void (async () => {
-      const resolvedLogo = await resolveMediaUrl({
-        key: settings.logoKey,
-        url: settings.logoUrl,
-      });
-      if (!cancelled) setLogoSrc(resolvedLogo);
+      const [resolvedLogo, leaderEntries, ministryEntries, newsEntries] = await Promise.all([
+        resolveEntityMediaUrl({
+          fileId: settings.logoFileId ?? null,
+          storageKey: settings.logoKey ?? null,
+          externalUrl: settings.logoUrl ?? null,
+          preferAuthenticated: isAuthenticated,
+        }),
+        Promise.all(
+          leaders.map(async (l) => {
+            const url = await resolveEntityMediaUrl({
+              fileId: l.photoFileId ?? null,
+              storageKey: l.photoKey ?? null,
+              externalUrl: l.photoUrl ?? null,
+              preferAuthenticated: isAuthenticated,
+            });
+            return [l.id, url] as const;
+          })
+        ),
+        Promise.all(
+          ministries.map(async (m) => {
+            const url = await resolveEntityMediaUrl({
+              fileId: m.coverFileId ?? null,
+              storageKey: m.coverKey ?? null,
+              externalUrl: m.coverUrl ?? null,
+              preferAuthenticated: isAuthenticated,
+            });
+            return [m.id, url] as const;
+          })
+        ),
+        Promise.all(
+          news.map(async (n) => {
+            const url = await resolveEntityMediaUrl({
+              fileId: n.imageFileId ?? null,
+              storageKey: n.imageKey ?? null,
+              externalUrl: n.imageUrl ?? null,
+              preferAuthenticated: isAuthenticated,
+            });
+            return [n.id, url] as const;
+          })
+        ),
+      ]);
+
+      if (cancelled) return;
+
+      setLogoSrc(resolvedLogo);
 
       const nextLeaderPhotos: Record<string, string> = {};
-      await Promise.all(
-        leaders.map(async (l) => {
-          const url = await resolveMediaUrl({ key: l.photoKey, url: l.photoUrl });
-          if (url) nextLeaderPhotos[l.id] = url;
-        })
-      );
-      if (!cancelled) setLeaderPhotos(nextLeaderPhotos);
+      for (const [id, url] of leaderEntries) {
+        if (url) nextLeaderPhotos[id] = url;
+      }
+      setLeaderPhotos(nextLeaderPhotos);
 
       const nextMinistryCovers: Record<string, string> = {};
-      await Promise.all(
-        ministries.map(async (m) => {
-          const url = await resolveMediaUrl({ key: m.coverKey });
-          if (url) nextMinistryCovers[m.id] = url;
-        })
-      );
-      if (!cancelled) setMinistryCovers(nextMinistryCovers);
+      for (const [id, url] of ministryEntries) {
+        if (url) nextMinistryCovers[id] = url;
+      }
+      setMinistryCovers(nextMinistryCovers);
+
+      const nextNewsImages: Record<string, string> = {};
+      for (const [id, url] of newsEntries) {
+        if (url) nextNewsImages[id] = url;
+      }
+      setNewsImages(nextNewsImages);
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [settings.logoKey, settings.logoUrl, leaders, ministries]);
+  }, [
+    isAuthenticated,
+    settings.logoFileId,
+    settings.logoKey,
+    settings.logoUrl,
+    leaders,
+    ministries,
+    news,
+  ]);
 
   const handleSelectView = useCallback((viewId: PublicSectionId) => {
     setActiveView(viewId);
+    setAttachmentError(null);
     if (typeof window !== 'undefined') {
       const nextUrl =
         viewId === 'inicio' ? window.location.pathname : `${window.location.pathname}#${viewId}`;
       window.history.replaceState(null, '', nextUrl);
       window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const handleDownloadNewsAttachment = useCallback(async (item: NewsEventRecord) => {
+    if (!item.attachmentFileId) return;
+    setDownloadingNewsId(item.id);
+    setAttachmentError(null);
+    try {
+      const res = await downloadStoredFile(item.attachmentFileId);
+      if (!res.ok) {
+        setAttachmentError(res.message);
+      }
+    } catch {
+      setAttachmentError('No se pudo descargar el documento adjunto. Intenta nuevamente.');
+    } finally {
+      setDownloadingNewsId(null);
     }
   }, []);
 
@@ -148,6 +234,24 @@ export function PublicPortalView({
   const pastorLeaders = leaders.filter((l) => l.category === 'PASTOR_PRINCIPAL');
   const officialBoardLeaders = leaders.filter((l) => l.category === 'CUERPO_OFICIAL');
   const ministryLeaders = leaders.filter((l) => l.category === 'LIDERES');
+
+  const newsCategoriesAvailable = useMemo(() => {
+    const unique = new Set<string>();
+    for (const item of news) {
+      if (item.category.trim()) unique.add(item.category.trim());
+    }
+    return Array.from(unique);
+  }, [news]);
+
+  const effectiveNewsFilter =
+    newsCategoryFilter === 'ALL' || newsCategoriesAvailable.includes(newsCategoryFilter)
+      ? newsCategoryFilter
+      : 'ALL';
+
+  const filteredNews = useMemo(() => {
+    if (effectiveNewsFilter === 'ALL') return news;
+    return news.filter((item) => item.category.trim() === effectiveNewsFilter);
+  }, [news, effectiveNewsFilter]);
 
   const featuredSchedules = schedules.slice(0, 3);
   const featuredNews = news.slice(0, 2);
@@ -618,6 +722,7 @@ export function PublicPortalView({
                                   <img
                                     src={photo}
                                     alt={member.fullName}
+                                    loading="lazy"
                                     className="w-16 h-16 rounded-2xl object-cover border border-linea shrink-0"
                                   />
                                 ) : (
@@ -688,6 +793,7 @@ export function PublicPortalView({
                           <img
                             src={cover}
                             alt={m.name}
+                            loading="lazy"
                             className="w-full h-40 object-cover border-b border-linea"
                           />
                         )}
@@ -740,51 +846,157 @@ export function PublicPortalView({
                 </button>
               </div>
 
-              {news.length === 0 ? (
+              {newsCategoriesAvailable.length > 1 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setNewsCategoryFilter('ALL')}
+                    className={`px-3.5 py-1.5 rounded-full text-xs border transition ${
+                      effectiveNewsFilter === 'ALL'
+                        ? 'bg-accent text-white border-accent font-semibold'
+                        : 'bg-surface border-linea text-warm hover:border-accent'
+                    }`}
+                  >
+                    Todas ({news.length})
+                  </button>
+                  {newsCategoriesAvailable.map((cat) => {
+                    const active = effectiveNewsFilter === cat;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setNewsCategoryFilter(cat)}
+                        className={`px-3.5 py-1.5 rounded-full text-xs border transition ${
+                          active
+                            ? 'bg-accent text-white border-accent font-semibold'
+                            : 'bg-surface border-linea text-warm hover:border-accent'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {attachmentError && (
+                <div className="rounded-2xl p-3.5 border bg-rose-500/10 border-rose-500/35 text-xs text-rose-300 [[data-theme=light]_&]:text-rose-800 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{attachmentError}</span>
+                </div>
+              )}
+
+              {filteredNews.length === 0 ? (
                 <div className="editorial-card-static rounded-3xl p-8 text-center text-sm text-muted">
-                  No hay avisos o eventos recientes publicados en este momento.
+                  No hay avisos o eventos recientes publicados en esta categoría.
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {news.map((item) => (
-                    <article
-                      key={item.id}
-                      className="editorial-card rounded-3xl p-6 flex flex-col justify-between space-y-4"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {item.isPinned && (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-accent text-white inline-flex items-center gap-1">
-                              <Pin className="w-2.5 h-2.5" />
-                              Aviso Prioritario
-                            </span>
-                          )}
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent-soft text-accent border border-accent inline-flex items-center gap-1">
-                            <Newspaper className="w-2.5 h-2.5" />
-                            {item.category}
-                          </span>
-                          {item.eventDate && (
-                            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-tinta2 text-oroclaro border border-linea inline-flex items-center gap-1">
-                              <Calendar className="w-2.5 h-2.5" />
-                              {item.eventDate}
-                            </span>
-                          )}
+                  {filteredNews.map((item) => {
+                    const coverImage = newsImages[item.id];
+                    const safeCanvaHref =
+                      item.canvaUrl && isValidHttpsUrl(item.canvaUrl) ? item.canvaUrl : null;
+                    const hasAttachment = Boolean(item.attachmentFileId);
+                    const isDownloading = downloadingNewsId === item.id;
+
+                    return (
+                      <article
+                        key={item.id}
+                        className="editorial-card rounded-3xl overflow-hidden flex flex-col justify-between"
+                      >
+                        {coverImage && (
+                          <img
+                            src={coverImage}
+                            alt={item.title}
+                            loading="lazy"
+                            className="w-full h-44 object-cover border-b border-linea"
+                          />
+                        )}
+
+                        <div className="p-6 flex-1 flex flex-col justify-between space-y-4">
+                          <div className="space-y-3">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {item.isPinned && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase bg-accent text-white inline-flex items-center gap-1">
+                                  <Pin className="w-2.5 h-2.5" />
+                                  Aviso Prioritario
+                                </span>
+                              )}
+                              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-accent-soft text-accent border border-accent inline-flex items-center gap-1">
+                                <Newspaper className="w-2.5 h-2.5" />
+                                {item.category}
+                              </span>
+                              {item.eventDate && (
+                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold bg-tinta2 text-oroclaro border border-linea inline-flex items-center gap-1">
+                                  <Calendar className="w-2.5 h-2.5" />
+                                  {item.eventDate}
+                                </span>
+                              )}
+                            </div>
+
+                            <h2 className="font-serif text-2xl text-crema leading-snug">
+                              {item.title}
+                            </h2>
+                            <p className="text-xs sm:text-sm text-muted leading-relaxed whitespace-pre-line">
+                              {item.summary}
+                            </p>
+                          </div>
+
+                          <div className="space-y-2.5 pt-2.5 border-t border-linea">
+                            {(safeCanvaHref || hasAttachment) && (
+                              <div className="flex flex-wrap items-center gap-2">
+                                {safeCanvaHref && (
+                                  <a
+                                    href={safeCanvaHref}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="px-3 py-1.5 rounded-full bg-accent-soft border border-accent/50 text-accent text-[11px] font-semibold hover:opacity-90 transition inline-flex items-center gap-1.5"
+                                  >
+                                    <Palette className="w-3.5 h-3.5" />
+                                    Ver afiche / diseño
+                                    <ExternalLink className="w-3 h-3" />
+                                  </a>
+                                )}
+
+                                {hasAttachment &&
+                                  (isAuthenticated ? (
+                                    <button
+                                      type="button"
+                                      disabled={isDownloading}
+                                      onClick={() => void handleDownloadNewsAttachment(item)}
+                                      className="px-3 py-1.5 rounded-full border border-linea bg-surface text-[11px] font-semibold text-warm hover:border-accent transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                                    >
+                                      {isDownloading ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin text-accent" />
+                                      ) : (
+                                        <Download className="w-3.5 h-3.5 text-accent" />
+                                      )}
+                                      {isDownloading ? 'Descargando...' : 'Descargar adjunto'}
+                                    </button>
+                                  ) : (
+                                    <ViewTransitionLink
+                                      href="/admin/login"
+                                      prefetch={false}
+                                      className="px-3 py-1.5 rounded-full border border-linea bg-surface text-[11px] font-medium text-muted hover:text-crema hover:border-accent transition inline-flex items-center gap-1.5"
+                                    >
+                                      <Paperclip className="w-3 h-3 text-accent" />
+                                      Adjunto (requiere acceso)
+                                    </ViewTransitionLink>
+                                  ))}
+                              </div>
+                            )}
+
+                            {item.ministryName && (
+                              <p className="text-[11px] text-oroclaro inline-flex items-center gap-1.5">
+                                <Building2 className="w-3.5 h-3.5 text-accent shrink-0" />
+                                {item.ministryName}
+                              </p>
+                            )}
+                          </div>
                         </div>
-
-                        <h2 className="font-serif text-2xl text-crema leading-snug">{item.title}</h2>
-                        <p className="text-xs sm:text-sm text-muted leading-relaxed">
-                          {item.summary}
-                        </p>
-                      </div>
-
-                      {item.ministryName && (
-                        <p className="text-[11px] text-oroclaro pt-2.5 border-t border-linea inline-flex items-center gap-1.5">
-                          <Building2 className="w-3.5 h-3.5 text-accent shrink-0" />
-                          {item.ministryName}
-                        </p>
-                      )}
-                    </article>
-                  ))}
+                      </article>
+                    );
+                  })}
                 </div>
               )}
             </section>

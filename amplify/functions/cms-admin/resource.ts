@@ -4,7 +4,7 @@ import { defineFunction } from '@aws-amplify/backend';
 export const cmsAdmin = defineFunction({
   name: 'cms-admin',
   entry: './handler.ts',
-  runtime: 20,
+  runtime: 24,
   timeoutSeconds: 20,
   memoryMB: 256,
   resourceGroupName: 'data',

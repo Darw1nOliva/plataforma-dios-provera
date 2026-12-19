@@ -3,6 +3,7 @@ import { defineFunction, secret } from '@aws-amplify/backend';
 export const authSecurity = defineFunction({
   name: 'auth-security',
   entry: './handler.ts',
+  runtime: 24,
   // Asignada al stack de data para evitar dependencias circulares con AppSync/DynamoDB
   resourceGroupName: 'data',
   timeoutSeconds: 20,

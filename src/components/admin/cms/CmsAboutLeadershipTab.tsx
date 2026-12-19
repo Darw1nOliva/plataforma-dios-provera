@@ -1,11 +1,11 @@
+/* eslint-disable @next/next/no-img-element */
 'use client';
 
-import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Save,
   RotateCcw,
   UserPlus,
-  Upload,
   ArrowUp,
   ArrowDown,
   Pencil,
@@ -18,6 +18,7 @@ import {
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { EntityFileField } from '@/components/shared/EntityFileField';
 import type {
   LeadershipCategory,
   LeadershipMemberRecord,
@@ -31,7 +32,11 @@ import {
   SUGGESTED_MISSION_AD,
   SUGGESTED_VISION_AD,
 } from '@/lib/cms/defaults';
-import { isValidHttpsUrl, resolveMediaUrl, uploadSanitizedImage } from '@/lib/cms/media';
+import { isValidHttpsUrl, resolveMediaUrl } from '@/lib/cms/media';
+import {
+  syncEntityFileReference,
+  unlinkEntityFileReference,
+} from '@/lib/files/fileManagerService';
 
 interface CmsAboutLeadershipTabProps {
   settings: SiteSettingsRecord;
@@ -77,14 +82,13 @@ export function CmsAboutLeadershipTab({
   const [leaderRoleTitle, setLeaderRoleTitle] = useState('');
   const [leaderCategory, setLeaderCategory] = useState<LeadershipCategory>('PASTOR_PRINCIPAL');
   const [leaderBio, setLeaderBio] = useState('');
+  const [leaderPhotoFileId, setLeaderPhotoFileId] = useState<string | null>(null);
   const [leaderPhotoKey, setLeaderPhotoKey] = useState<string | null>(null);
   const [leaderPhotoUrl, setLeaderPhotoUrl] = useState('');
   const [leaderStatus, setLeaderStatus] = useState<LeadershipStatus>('PUBLISHED');
-  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [busyLeader, setBusyLeader] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // Miniaturas resueltas de fotografías
   const [photoPreviews, setPhotoPreviews] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -100,8 +104,10 @@ export function CmsAboutLeadershipTab({
       await Promise.all(
         sortedLeaders.map(async (member) => {
           const url = await resolveMediaUrl({
+            fileId: member.photoFileId ?? null,
             key: member.photoKey,
             url: member.photoUrl,
+            preferAuthenticated: true,
           });
           if (url) nextMap[member.id] = url;
         })
@@ -170,6 +176,7 @@ export function CmsAboutLeadershipTab({
     setLeaderRoleTitle('');
     setLeaderCategory('PASTOR_PRINCIPAL');
     setLeaderBio('');
+    setLeaderPhotoFileId(null);
     setLeaderPhotoKey(null);
     setLeaderPhotoUrl('');
     setLeaderStatus('PUBLISHED');
@@ -182,30 +189,11 @@ export function CmsAboutLeadershipTab({
     setLeaderRoleTitle(member.roleTitle);
     setLeaderCategory(member.category);
     setLeaderBio(member.bio);
+    setLeaderPhotoFileId(member.photoFileId ?? null);
     setLeaderPhotoKey(member.photoKey);
     setLeaderPhotoUrl(member.photoUrl ?? '');
     setLeaderStatus(member.status);
     setModalOpen(true);
-  };
-
-  const handleLeaderPhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-
-    setUploadingPhoto(true);
-    try {
-      const { cleanKey } = await uploadSanitizedImage(file, 'leadership');
-      setLeaderPhotoKey(cleanKey);
-      setLeaderPhotoUrl('');
-    } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: err instanceof Error ? err.message : 'No se pudo subir la fotografía.',
-      });
-    } finally {
-      setUploadingPhoto(false);
-    }
   };
 
   const handleSaveLeader = async (e: FormEvent<HTMLFormElement>) => {
@@ -221,11 +209,17 @@ export function CmsAboutLeadershipTab({
       return;
     }
 
+    const finalPhotoFileId = trimmedUrl ? null : leaderPhotoFileId;
+    const finalPhotoKey = trimmedUrl ? null : leaderPhotoKey;
+    const finalPhotoUrl = trimmedUrl || null;
+
     setBusyLeader(true);
     setFeedback(null);
 
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
+      let savedLeaderId: string | null = null;
+      let successText = '';
 
       if (editingLeader) {
         const res = await client.models.LeadershipMember.update({
@@ -234,13 +228,15 @@ export function CmsAboutLeadershipTab({
           roleTitle: leaderRoleTitle.trim(),
           category: leaderCategory,
           bio: leaderBio.trim() || null,
-          photoKey: trimmedUrl ? null : leaderPhotoKey,
-          photoUrl: trimmedUrl || null,
+          photoFileId: finalPhotoFileId,
+          photoKey: finalPhotoKey,
+          photoUrl: finalPhotoUrl,
           status: leaderStatus,
           updatedBy: session.email,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
-        setFeedback({ type: 'success', text: 'Tarjeta de liderazgo actualizada.' });
+        savedLeaderId = editingLeader.id;
+        successText = 'Tarjeta de liderazgo actualizada.';
       } else {
         const nextOrder =
           sortedLeaders.length > 0
@@ -251,16 +247,30 @@ export function CmsAboutLeadershipTab({
           roleTitle: leaderRoleTitle.trim(),
           category: leaderCategory,
           bio: leaderBio.trim() || null,
-          photoKey: trimmedUrl ? null : leaderPhotoKey,
-          photoUrl: trimmedUrl || null,
+          photoFileId: finalPhotoFileId,
+          photoKey: finalPhotoKey,
+          photoUrl: finalPhotoUrl,
           sortOrder: nextOrder,
           status: leaderStatus,
           updatedBy: session.email,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
-        setFeedback({ type: 'success', text: 'Integrante de liderazgo guardado.' });
+        savedLeaderId = res.data?.id ?? null;
+        successText = 'Integrante de liderazgo guardado.';
       }
 
+      if (savedLeaderId) {
+        await syncEntityFileReference({
+          module: 'CMS_LEADERSHIP',
+          entityType: 'LeadershipMember',
+          entityId: savedLeaderId,
+          fieldName: 'photoFileId',
+          entityLabel: leaderName.trim(),
+          fileId: finalPhotoFileId,
+        });
+      }
+
+      setFeedback({ type: 'success', text: successText });
       setModalOpen(false);
       setEditingLeader(null);
       await onRefresh();
@@ -306,11 +316,23 @@ export function CmsAboutLeadershipTab({
     }
   };
 
-  const handleDeleteLeader = async (id: string) => {
+  const handleDeleteLeader = async (member: LeadershipMemberRecord) => {
     setBusyLeader(true);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
-      await client.models.LeadershipMember.delete({ id });
+      await client.models.LeadershipMember.delete({ id: member.id });
+
+      // Desvincula referencia en FileReference sin tocar el archivo original
+      if (member.photoFileId) {
+        await unlinkEntityFileReference({
+          module: 'CMS_LEADERSHIP',
+          entityType: 'LeadershipMember',
+          entityId: member.id,
+          fieldName: 'photoFileId',
+          entityLabel: member.fullName,
+        });
+      }
+
       setConfirmDeleteId(null);
       setFeedback({ type: 'success', text: 'Tarjeta de liderazgo eliminada.' });
       await onRefresh();
@@ -520,7 +542,7 @@ export function CmsAboutLeadershipTab({
                         <button
                           type="button"
                           disabled={busyLeader}
-                          onClick={() => void handleDeleteLeader(member.id)}
+                          onClick={() => void handleDeleteLeader(member)}
                           className="px-3 py-1 rounded-full bg-accent text-white text-[11px] font-semibold"
                         >
                           Confirmar
@@ -668,37 +690,28 @@ export function CmsAboutLeadershipTab({
                 </div>
               </div>
 
-              <div className="rounded-2xl p-4 bg-charcoal border border-linea space-y-2.5">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-semibold text-crema">Fotografía (Opcional)</span>
-                  <label className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    {uploadingPhoto ? 'Sanitizando...' : 'Subir foto (S3)'}
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      disabled={uploadingPhoto}
-                      onChange={handleLeaderPhotoUpload}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
-                <input
-                  type="url"
-                  value={leaderPhotoUrl}
-                  onChange={(e) => {
-                    setLeaderPhotoUrl(e.target.value);
-                    if (e.target.value.trim().length > 0) setLeaderPhotoKey(null);
-                  }}
-                  placeholder="O URL https:// validada..."
-                  className="admin-input text-xs"
-                />
-                {leaderPhotoKey && (
-                  <p className="text-[11px] text-emerald-400 [[data-theme=light]_&]:text-emerald-700 truncate">
-                    Foto sanitizada lista: {leaderPhotoKey}
-                  </p>
-                )}
-              </div>
+              <EntityFileField
+                label="Fotografía (Opcional)"
+                helperText="Selecciona de la biblioteca, sube una foto nueva o usa una URL https:// validada. «Quitar imagen» solo desvincula esta tarjeta."
+                value={{
+                  fileId: leaderPhotoFileId,
+                  storageKey: leaderPhotoKey,
+                  externalUrl: leaderPhotoUrl,
+                }}
+                onChange={(next) => {
+                  setLeaderPhotoFileId(next.fileId);
+                  setLeaderPhotoKey(next.storageKey);
+                  setLeaderPhotoUrl(next.externalUrl ?? '');
+                }}
+                allowedCategories={['IMAGE']}
+                allowExternalUrl
+                externalUrlPlaceholder="Opcional: https://dominio-seguro.org/foto.jpg"
+                defaultUploadVisibility="PUBLIC_PORTAL"
+                publicPortalField
+                removeButtonLabel="Quitar imagen"
+                disabled={busyLeader}
+                compact
+              />
 
               <div className="space-y-1.5">
                 <label className="text-xs font-medium text-warm">Breve Reseña Ministerial</label>
@@ -722,7 +735,7 @@ export function CmsAboutLeadershipTab({
                 </button>
                 <button
                   type="submit"
-                  disabled={busyLeader || uploadingPhoto}
+                  disabled={busyLeader}
                   className="px-5 py-2 rounded-full bg-accent text-white text-xs sm:text-sm font-semibold hover-bg-accent disabled:opacity-50"
                 >
                   {busyLeader ? 'Guardando...' : 'Guardar Tarjeta'}

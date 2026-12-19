@@ -17,6 +17,14 @@ import { ThemeProvider } from '@/components/layout/ThemeProvider';
 import { Topbar } from '@/components/layout/Topbar';
 import { AuthProvider } from '@/components/auth/AuthProvider';
 import { getAmplifyServerOutputs } from '@/lib/amplify-server-outputs';
+import { fetchPublicSiteSettingsServer } from '@/lib/cms/server-fetch';
+import {
+  schemaAccentToCss,
+  schemaAppFontToCss,
+  schemaChurchFontToCss,
+} from '@/lib/cms/defaults';
+
+export const dynamic = 'force-dynamic';
 
 // Tipografías base actuales (por defecto)
 const instrumentSerif = Instrument_Serif({
@@ -99,8 +107,13 @@ export const metadata: Metadata = {
   description: 'Portal público, ministerios, proyectos y gestión institucional segura.',
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const amplifyOutputs = getAmplifyServerOutputs();
+  const { settings, loadedFromServer } = await fetchPublicSiteSettingsServer();
+
+  const initialAccent = schemaAccentToCss(settings.accentColor);
+  const initialChurchFont = schemaChurchFontToCss(settings.churchNameFont);
+  const initialAppFont = schemaAppFontToCss(settings.appFont);
 
   const fontVariables = [
     instrumentSerif.variable,
@@ -119,11 +132,19 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="es-HN"
       data-theme="dark"
+      data-accent={initialAccent}
+      data-church-font={initialChurchFont}
+      data-app-font={initialAppFont}
       className={fontVariables}
       suppressHydrationWarning
     >
       <body className="font-sans selection:bg-accent selection:text-white min-h-dvh">
-        <ThemeProvider>
+        <ThemeProvider
+          initialAccent={initialAccent}
+          initialChurchFont={initialChurchFont}
+          initialAppFont={initialAppFont}
+          initialFromServer={loadedFromServer}
+        >
           <AuthProvider outputs={amplifyOutputs}>
             <AmbientBackground />
             <div className="app-foreground flex flex-col min-h-dvh">

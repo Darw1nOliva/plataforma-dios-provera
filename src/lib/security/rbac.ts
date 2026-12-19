@@ -1,3 +1,4 @@
+
 export type BaseRole = 'SA' | 'ADM' | 'LIDER' | 'OP' | 'AUD' | 'MIEM';
 
 export const BASE_ROLE_META: Record<
@@ -75,6 +76,11 @@ export interface RolePermissions {
   canCreateActivity: boolean;
   canApproveActivity: boolean;
   canArchiveRecords: boolean;
+  // Permisos granulares del Administrador de Archivos (aditivos)
+  canAccessFileManager: boolean;
+  canUploadFiles: boolean;
+  canManageOriginalFiles: boolean;
+  canDeleteOriginalFiles: boolean;
   sessionTimeoutMinutes: number;
 }
 
@@ -130,7 +136,16 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     // Soft-Delete / Archivado inmutable
     canArchiveRecords: !isReadOnlyLock && (isSA || isADM),
 
+    // Administrador de Archivos Centralizado (SA, ADM, MED y AUD solo lectura)
+    canAccessFileManager: isSA || isADM || ctx.capabilities.media || isAUD,
+    canUploadFiles:
+      !isReadOnlyLock &&
+      (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
+    canManageOriginalFiles: !isReadOnlyLock && (isSA || isADM),
+    canDeleteOriginalFiles: !isReadOnlyLock && (isSA || isADM),
+
     // Caducidad por inactividad
     sessionTimeoutMinutes: isSA || isADM ? 15 : 30,
   };
 }
+

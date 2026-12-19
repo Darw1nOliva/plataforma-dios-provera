@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   MapPin,
   Phone,
@@ -26,11 +27,14 @@ interface CmsLocationTabProps {
   onSaved: () => Promise<void>;
 }
 
+const BASIC_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 export function CmsLocationTab({
   settings,
   activeSchedules,
   onSaved,
 }: CmsLocationTabProps) {
+  const router = useRouter();
   const { session } = useAuth();
 
   const [address, setAddress] = useState(settings.address);
@@ -50,9 +54,31 @@ export function CmsLocationTab({
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const mapsUrlValid =
+    googleMapsUrl.trim().length > 0 && isValidHttpsUrl(googleMapsUrl);
+  const safeMapsHref = mapsUrlValid ? googleMapsUrl.trim() : OFFICIAL_GOOGLE_MAPS_URL;
+
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!session?.permissions.canManageCMS) return;
+
+    const cleanAddress = address.trim();
+    if (!cleanAddress) {
+      setFeedback({
+        type: 'error',
+        text: 'La dirección escrita de la congregación es obligatoria.',
+      });
+      return;
+    }
+
+    const cleanEmail = email.trim();
+    if (cleanEmail.length > 0 && !BASIC_EMAIL_REGEX.test(cleanEmail)) {
+      setFeedback({
+        type: 'error',
+        text: 'El correo electrónico de contacto no tiene un formato válido.',
+      });
+      return;
+    }
 
     const urlChecks: Array<[string, string]> = [
       ['Google Maps', googleMapsUrl],
@@ -78,13 +104,13 @@ export function CmsLocationTab({
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const patch = {
-        address: address.trim(),
+        address: cleanAddress,
         addressReference: addressReference.trim() || null,
-        googleMapsUrl: googleMapsUrl.trim() || OFFICIAL_GOOGLE_MAPS_URL,
+        googleMapsUrl: mapsUrlValid ? googleMapsUrl.trim() : OFFICIAL_GOOGLE_MAPS_URL,
         phone: phone.trim() || null,
         whatsapp: whatsapp.trim() || null,
         whatsappMessage: whatsappMessage.trim() || null,
-        email: email.trim() || null,
+        email: cleanEmail || null,
         facebookUrl: facebookUrl.trim() || null,
         youtubeUrl: youtubeUrl.trim() || null,
         instagramUrl: instagramUrl.trim() || null,
@@ -111,6 +137,7 @@ export function CmsLocationTab({
       }
 
       await onSaved();
+      router.refresh();
       setFeedback({
         type: 'success',
         text: 'Ubicación, enlaces oficiales y canales de contacto guardados en el Portal Público.',
@@ -185,7 +212,7 @@ export function CmsLocationTab({
             <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-medium text-warm">Enlace Oficial Google Maps *</label>
               <a
-                href={googleMapsUrl || OFFICIAL_GOOGLE_MAPS_URL}
+                href={safeMapsHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-[11px] text-accent inline-flex items-center gap-1 hover:underline"
@@ -201,6 +228,11 @@ export function CmsLocationTab({
               placeholder={OFFICIAL_GOOGLE_MAPS_URL}
               className="admin-input"
             />
+            {googleMapsUrl.trim().length > 0 && !mapsUrlValid && (
+              <p className="text-[11px] text-rose-400 [[data-theme=light]_&]:text-rose-700">
+                Ingresa una URL pública válida que inicie con <code>https://</code>.
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -348,7 +380,7 @@ export function CmsLocationTab({
 
             <div className="flex flex-wrap gap-2 pt-1">
               <a
-                href={googleMapsUrl || OFFICIAL_GOOGLE_MAPS_URL}
+                href={safeMapsHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="px-4 py-2 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5"

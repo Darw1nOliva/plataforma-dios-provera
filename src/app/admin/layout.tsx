@@ -1,3 +1,4 @@
+
 'use client';
 
 import { useEffect, type ReactNode } from 'react';
@@ -9,6 +10,7 @@ import {
   Building2,
   Globe,
   Layers,
+  FolderOpen,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
@@ -67,6 +69,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       label: session.permissions.canManageCMS ? 'Contenido y Sitio (CMS)' : 'Noticias y Avisos',
       icon: Globe,
       visible: canAccessCms,
+    },
+    {
+      href: '/admin/archivos',
+      label: 'Archivos',
+      icon: FolderOpen,
+      visible: session.permissions.canAccessFileManager,
     },
     {
       href: deptSlug ? `/admin/ministerios/${deptSlug}` : '/admin/cms?tab=ministerios',
@@ -142,3 +150,4 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     </div>
   );
 }
+

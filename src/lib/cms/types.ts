@@ -33,6 +33,7 @@ export interface SiteSettingsRecord {
   currencyCode: string;
   currencySymbol: string;
   timezone: string;
+  logoFileId?: string | null;
   logoKey: string | null;
   logoUrl: string | null;
   motto: string;
@@ -84,6 +85,7 @@ export interface LeadershipMemberRecord {
   roleTitle: string;
   category: LeadershipCategory;
   bio: string;
+  photoFileId?: string | null;
   photoKey: string | null;
   photoUrl: string | null;
   sortOrder: number;
@@ -97,7 +99,9 @@ export interface MinistryRecord {
   name: string;
   shortDescription: string;
   scheduleInfo: string;
+  coverFileId?: string | null;
   coverKey: string | null;
+  coverUrl?: string | null;
   sortOrder: number;
   status: MinistryStatus;
   createdBy: string | null;
@@ -134,6 +138,11 @@ export interface NewsEventRecord {
   ministryId: string | null;
   ministryName: string | null;
   summary: string;
+  imageFileId?: string | null;
+  imageKey?: string | null;
+  imageUrl?: string | null;
+  attachmentFileId?: string | null;
+  canvaUrl?: string | null;
   isPinned: boolean;
   status: NewsEventStatus;
   authorUserId: string;

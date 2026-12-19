@@ -1,3 +1,4 @@
+
 import { defineBackend } from '@aws-amplify/backend';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { auth } from './auth/resource';
@@ -8,6 +9,7 @@ import { imageSanitizer } from './functions/image-sanitizer/resource';
 import { authSecurity } from './functions/auth-security/resource';
 import { userAdmin } from './functions/user-admin/resource';
 import { cmsAdmin } from './functions/cms-admin/resource';
+import { fileManager } from './functions/file-manager/resource';
 
 const backend = defineBackend({
   auth,
@@ -18,6 +20,7 @@ const backend = defineBackend({
   authSecurity,
   userAdmin,
   cmsAdmin,
+  fileManager,
 });
 
 // Endurecimiento de Amazon Cognito (Normativa NIST SP 800-63B / OWASP ASVS)
@@ -53,10 +56,17 @@ cfnUserPoolClient.tokenValidityUnits = {
   refreshToken: 'days',
 };
 
-// 5. Permisos mínimos estrictos para la Lambda auth-security (Módulo 1)
+// Tablas compartidas (cero tablas duplicadas)
 const userProfileTable = backend.data.resources.tables['UserProfile'];
 const auditLogTable = backend.data.resources.tables['SecurityAuditLog'];
+const newsEventTable = backend.data.resources.tables['NewsEvent'];
+const ministryTable = backend.data.resources.tables['Ministry'];
+const siteSettingsTable = backend.data.resources.tables['SiteSettings'];
+const fileFolderTable = backend.data.resources.tables['FileFolder'];
+const storedFileTable = backend.data.resources.tables['StoredFile'];
+const fileReferenceTable = backend.data.resources.tables['FileReference'];
 
+// 5. Permisos mínimos estrictos para la Lambda auth-security (Módulo 1)
 userProfileTable.grantReadWriteData(backend.authSecurity.resources.lambda);
 auditLogTable.grantWriteData(backend.authSecurity.resources.lambda);
 
@@ -104,19 +114,38 @@ backend.userAdmin.resources.lambda.addToRolePolicy(
   })
 );
 
-// 7. Permisos mínimos estrictos para la Lambda cms-admin (Módulo 3 — Sección 2.6)
-const newsEventTable = backend.data.resources.tables['NewsEvent'];
-const ministryTable = backend.data.resources.tables['Ministry'];
-const siteSettingsTable = backend.data.resources.tables['SiteSettings'];
-
+// 7. Permisos mínimos estrictos para la Lambda cms-admin (Módulo 3)
 userProfileTable.grantReadData(backend.cmsAdmin.resources.lambda);
 ministryTable.grantReadData(backend.cmsAdmin.resources.lambda);
 newsEventTable.grantReadWriteData(backend.cmsAdmin.resources.lambda);
 siteSettingsTable.grantReadWriteData(backend.cmsAdmin.resources.lambda);
+storedFileTable.grantReadData(backend.cmsAdmin.resources.lambda);
 auditLogTable.grantWriteData(backend.cmsAdmin.resources.lambda);
 
 backend.cmsAdmin.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
 backend.cmsAdmin.addEnvironment('NEWS_EVENT_TABLE', newsEventTable.tableName);
 backend.cmsAdmin.addEnvironment('MINISTRY_TABLE', ministryTable.tableName);
 backend.cmsAdmin.addEnvironment('SITE_SETTINGS_TABLE', siteSettingsTable.tableName);
+backend.cmsAdmin.addEnvironment('STORED_FILE_TABLE', storedFileTable.tableName);
 backend.cmsAdmin.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
+
+// 8. Permisos mínimos estrictos para la Lambda file-manager (Administrador de Archivos)
+// Dirección única CDK: stack `data` -> stack `storage` (cero dependencias circulares)
+const mediaBucket = backend.storage.resources.bucket;
+
+userProfileTable.grantReadData(backend.fileManager.resources.lambda);
+fileFolderTable.grantReadWriteData(backend.fileManager.resources.lambda);
+storedFileTable.grantReadWriteData(backend.fileManager.resources.lambda);
+fileReferenceTable.grantReadWriteData(backend.fileManager.resources.lambda);
+auditLogTable.grantWriteData(backend.fileManager.resources.lambda);
+
+mediaBucket.grantReadWrite(backend.fileManager.resources.lambda);
+mediaBucket.grantDelete(backend.fileManager.resources.lambda);
+
+backend.fileManager.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
+backend.fileManager.addEnvironment('FILE_FOLDER_TABLE', fileFolderTable.tableName);
+backend.fileManager.addEnvironment('STORED_FILE_TABLE', storedFileTable.tableName);
+backend.fileManager.addEnvironment('FILE_REFERENCE_TABLE', fileReferenceTable.tableName);
+backend.fileManager.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
+backend.fileManager.addEnvironment('STORAGE_BUCKET_NAME', mediaBucket.bucketName);
+

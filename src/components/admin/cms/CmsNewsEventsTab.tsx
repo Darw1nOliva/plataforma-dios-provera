@@ -1,6 +1,7 @@
+/* eslint-disable @next/next/no-img-element */
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Newspaper,
   Pin,
@@ -12,12 +13,23 @@ import {
   CheckCircle2,
   AlertTriangle,
   Send,
+  ExternalLink,
+  Paperclip,
+  Palette,
 } from 'lucide-react';
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
 import { useAuth } from '@/components/auth/AuthProvider';
+import { EntityFileField } from '@/components/shared/EntityFileField';
 import type { MinistryRecord, NewsEventRecord } from '@/lib/cms/types';
 import { INITIAL_NEWS_CATEGORIES, matchesUserDepartment } from '@/lib/cms/defaults';
+import { resolveMediaUrl } from '@/lib/cms/media';
+import {
+  downloadStoredFile,
+  syncEntityFileReference,
+  unlinkEntityFileReference,
+} from '@/lib/files/fileManagerService';
+import { isValidCanvaResourceUrl } from '@/lib/files/fileValidation';
 import { formatHondurasDateTime } from '@/lib/security/formatters';
 
 interface CmsNewsEventsTabProps {
@@ -41,11 +53,17 @@ export function CmsNewsEventsTab({
   const [eventDate, setEventDate] = useState('');
   const [ministryId, setMinistryId] = useState('');
   const [summary, setSummary] = useState('');
+  const [imageFileId, setImageFileId] = useState<string | null>(null);
+  const [imageKey, setImageKey] = useState<string | null>(null);
+  const [attachmentFileId, setAttachmentFileId] = useState<string | null>(null);
+  const [canvaUrl, setCanvaUrl] = useState('');
   const [isPinned, setIsPinned] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [imagePreviews, setImagePreviews] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const isCentralAdmin = session?.baseRole === 'SA' || session?.baseRole === 'ADM';
@@ -53,7 +71,8 @@ export function CmsNewsEventsTab({
   const userDepartmentId = session?.departmentId ?? null;
   const isSpecialEvent = category.trim().toLowerCase() === 'evento especial';
 
-  // Catálogo dinámico de categorías (inicial + nuevas guardadas en SiteSettings)
+  const canvaInvalid = canvaUrl.trim().length > 0 && !isValidCanvaResourceUrl(canvaUrl);
+
   const categoryOptions = useMemo(() => {
     const merged = [...INITIAL_NEWS_CATEGORIES, ...savedCategories];
     const seen = new Set<string>();
@@ -70,7 +89,6 @@ export function CmsNewsEventsTab({
     return unique;
   }, [savedCategories]);
 
-  // Ministerios activos registrados en 2.4 (sin opciones precargadas)
   const availableMinistries = useMemo(() => {
     const active = ministries.filter((m) => m.status === 'ACTIVE');
     if (isCentralAdmin) return active;
@@ -86,15 +104,48 @@ export function CmsNewsEventsTab({
     });
   }, [newsList]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const nextMap: Record<string, string> = {};
+      await Promise.all(
+        orderedNews.map(async (item) => {
+          if (!item.imageFileId && !item.imageKey && !item.imageUrl) return;
+          const resolved = await resolveMediaUrl({
+            fileId: item.imageFileId ?? null,
+            key: item.imageKey ?? null,
+            url: item.imageUrl ?? null,
+            preferAuthenticated: true,
+          });
+          if (resolved) nextMap[item.id] = resolved;
+        })
+      );
+      if (!cancelled) setImagePreviews(nextMap);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [orderedNews]);
+
   const handlePublish = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!session?.permissions.canManageNews) return;
 
     const cleanCategory = category.trim();
+    const cleanCanvaUrl = canvaUrl.trim();
+
     if (isSpecialEvent && !eventDate) {
       setFeedback({
         type: 'error',
         text: 'La fecha del evento es obligatoria cuando la categoría es «Evento especial».',
+      });
+      return;
+    }
+
+    if (cleanCanvaUrl && !isValidCanvaResourceUrl(cleanCanvaUrl)) {
+      setFeedback({
+        type: 'error',
+        text: 'El enlace de Recurso Canva debe iniciar con https:// y pertenecer a canva.com o canva.site.',
       });
       return;
     }
@@ -113,6 +164,10 @@ export function CmsNewsEventsTab({
         eventDate: isSpecialEvent ? eventDate : undefined,
         ministryId: resolvedMinId || undefined,
         summary: summary.trim(),
+        imageFileId: imageFileId ?? undefined,
+        imageKey: !imageFileId ? imageKey ?? undefined : undefined,
+        attachmentFileId: attachmentFileId ?? undefined,
+        canvaUrl: cleanCanvaUrl || undefined,
         isPinned: canPinPriority ? isPinned : false,
       });
 
@@ -124,11 +179,49 @@ export function CmsNewsEventsTab({
         return;
       }
 
+      // Registra asociaciones en FileReference para proteger archivos en uso
+      const createdId = data.itemId;
+      const targetModule = isSpecialEvent ? 'EVENT' : 'NEWS_NOTICE';
+      if (createdId) {
+        const refCalls: Array<Promise<unknown>> = [];
+        if (imageFileId) {
+          refCalls.push(
+            syncEntityFileReference({
+              module: targetModule,
+              entityType: 'NewsEvent',
+              entityId: createdId,
+              fieldName: 'imageFileId',
+              entityLabel: title.trim(),
+              fileId: imageFileId,
+            })
+          );
+        }
+        if (attachmentFileId) {
+          refCalls.push(
+            syncEntityFileReference({
+              module: targetModule,
+              entityType: 'NewsEvent',
+              entityId: createdId,
+              fieldName: 'attachmentFileId',
+              entityLabel: title.trim(),
+              fileId: attachmentFileId,
+            })
+          );
+        }
+        if (refCalls.length > 0) {
+          await Promise.allSettled(refCalls);
+        }
+      }
+
       setTitle('');
       setCategory('Noticia');
       setEventDate('');
       setMinistryId('');
       setSummary('');
+      setImageFileId(null);
+      setImageKey(null);
+      setAttachmentFileId(null);
+      setCanvaUrl('');
       setIsPinned(false);
       setFeedback({ type: 'success', text: data.message });
       await onRefresh();
@@ -176,11 +269,11 @@ export function CmsNewsEventsTab({
     }
   };
 
-  const handleDeleteNews = async (newsId: string) => {
-    setBusyId(newsId);
+  const handleDeleteNews = async (item: NewsEventRecord) => {
+    setBusyId(item.id);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
-      const { data, errors } = await client.mutations.removeNewsEvent({ newsId });
+      const { data, errors } = await client.mutations.removeNewsEvent({ newsId: item.id });
       if (errors?.length || !data?.ok) {
         setFeedback({
           type: 'error',
@@ -188,6 +281,37 @@ export function CmsNewsEventsTab({
         });
         return;
       }
+
+      // Desvincula referencias asociadas sin afectar los archivos originales en S3
+      const targetModule =
+        item.category.trim().toLowerCase() === 'evento especial' ? 'EVENT' : 'NEWS_NOTICE';
+      const unlinkCalls: Array<Promise<unknown>> = [];
+      if (item.imageFileId) {
+        unlinkCalls.push(
+          unlinkEntityFileReference({
+            module: targetModule,
+            entityType: 'NewsEvent',
+            entityId: item.id,
+            fieldName: 'imageFileId',
+            entityLabel: item.title,
+          })
+        );
+      }
+      if (item.attachmentFileId) {
+        unlinkCalls.push(
+          unlinkEntityFileReference({
+            module: targetModule,
+            entityType: 'NewsEvent',
+            entityId: item.id,
+            fieldName: 'attachmentFileId',
+            entityLabel: item.title,
+          })
+        );
+      }
+      if (unlinkCalls.length > 0) {
+        await Promise.allSettled(unlinkCalls);
+      }
+
       setConfirmDeleteId(null);
       setFeedback({ type: 'success', text: data.message });
       await onRefresh();
@@ -199,10 +323,23 @@ export function CmsNewsEventsTab({
     }
   };
 
+  const handleDownloadAttachment = async (item: NewsEventRecord) => {
+    if (!item.attachmentFileId) return;
+    setDownloadingId(item.id);
+    try {
+      const res = await downloadStoredFile(item.attachmentFileId);
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: res.message });
+      }
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div>
-        <p className="eyebrow">Sección 2.6 · Comunicados, Avisos y Próximos Eventos</p>
+        <p className="eyebrow">Sección 2.6 · Comunicados, Avisos, Próximos Eventos y Recursos Canva</p>
         <h2 className="font-serif text-2xl sm:text-3xl text-crema mt-1">
           Menú de Noticias y Próximos Eventos
         </h2>
@@ -258,7 +395,7 @@ export function CmsNewsEventsTab({
             />
           </div>
 
-          {/* 2. Categoría * (Autocompletado abierto + sugerencias rápidas) */}
+          {/* 2. Categoría * */}
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-warm">Categoría *</label>
             <input
@@ -308,7 +445,7 @@ export function CmsNewsEventsTab({
             </div>
           </div>
 
-          {/* 3. Fecha del evento (Visible y obligatoria SOLO cuando Categoría === "Evento especial") */}
+          {/* 3. Fecha del evento (solo Evento especial) */}
           {isSpecialEvent && (
             <div className="space-y-1 rounded-2xl p-3 bg-accent-soft/50 border border-accent">
               <label className="text-xs font-semibold text-crema flex items-center gap-1.5">
@@ -325,7 +462,7 @@ export function CmsNewsEventsTab({
             </div>
           )}
 
-          {/* 4. Ministerio o Departamento de origen (Dinámico desde 2.4, sin opciones precargadas) */}
+          {/* 4. Ministerio o Departamento de origen */}
           <div className="space-y-1">
             <label className="text-xs font-medium text-warm">
               Ministerio o Departamento de origen
@@ -361,7 +498,7 @@ export function CmsNewsEventsTab({
             )}
           </div>
 
-          {/* 5. Descripción breve * (2 líneas) */}
+          {/* 5. Descripción breve * */}
           <div className="space-y-1">
             <label className="text-xs font-medium text-warm">Descripción breve *</label>
             <textarea
@@ -376,7 +513,70 @@ export function CmsNewsEventsTab({
             />
           </div>
 
-          {/* 6. Fijar como aviso prioritario (Solo SA, ADM o LIDER en su departamento) */}
+          {/* 6. Imagen principal (Biblioteca / Subida directa) */}
+          <EntityFileField
+            label="Imagen principal (Opcional)"
+            helperText="Afiche o fotografía del evento/noticia (SVG, JPG, PNG o WebP)."
+            value={{
+              fileId: imageFileId,
+              storageKey: imageKey,
+              externalUrl: null,
+            }}
+            onChange={(next) => {
+              setImageFileId(next.fileId);
+              setImageKey(next.storageKey);
+            }}
+            allowedCategories={['IMAGE']}
+            defaultUploadVisibility="PUBLIC_PORTAL"
+            publicPortalField
+            removeButtonLabel="Quitar imagen"
+            disabled={submitting}
+            compact
+          />
+
+          {/* 7. Documento adjunto opcional (PDF o CSV) */}
+          <EntityFileField
+            label="Documento adjunto (Opcional · PDF / CSV)"
+            helperText="Programa, circular, hoja informativa o listado desde la biblioteca."
+            value={{
+              fileId: attachmentFileId,
+              storageKey: null,
+              externalUrl: null,
+            }}
+            onChange={(next) => {
+              setAttachmentFileId(next.fileId);
+            }}
+            allowedCategories={['PDF', 'CSV']}
+            defaultUploadVisibility="PUBLIC_PORTAL"
+            publicPortalField
+            removeButtonLabel="Quitar adjunto"
+            disabled={submitting}
+            compact
+          />
+
+          {/* 8. Enlace de Recurso Canva (Validación anti-SSRF) */}
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-warm flex items-center gap-1.5">
+              <Palette className="w-3.5 h-3.5 text-accent" />
+              Enlace de Recurso Canva (Opcional)
+            </label>
+            <input
+              type="url"
+              maxLength={512}
+              value={canvaUrl}
+              onChange={(e) => setCanvaUrl(e.target.value)}
+              placeholder="https://www.canva.com/design/..."
+              className="admin-input text-xs"
+            />
+            {canvaInvalid && (
+              <p className="text-[11px] text-rose-400 [[data-theme=light]_&]:text-rose-700">
+                Solo se permiten enlaces <code>https://</code> de <code>canva.com</code> o{' '}
+                <code>canva.site</code>.
+              </p>
+            )}
+          </div>
+
+          {/* 9. Fijar como aviso prioritario */}
           {canPinPriority && (
             <label className="flex items-center gap-2.5 p-2.5 rounded-2xl border border-linea bg-surface cursor-pointer text-xs text-warm">
               <input
@@ -388,10 +588,10 @@ export function CmsNewsEventsTab({
             </label>
           )}
 
-          {/* 7. Botón de publicación */}
+          {/* 10. Botón de publicación */}
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || canvaInvalid}
             className="w-full py-2.5 px-5 rounded-full bg-accent text-white text-xs sm:text-sm font-semibold hover-bg-accent transition inline-flex items-center justify-center gap-2 disabled:opacity-50"
           >
             <Send className="w-3.5 h-3.5" />
@@ -413,6 +613,10 @@ export function CmsNewsEventsTab({
             orderedNews.map((item) => {
               const isPublished = item.status === 'PUBLISHED';
               const isItemBusy = busyId === item.id;
+              const previewSrc = imagePreviews[item.id];
+              const hasValidCanva = Boolean(
+                item.canvaUrl && isValidCanvaResourceUrl(item.canvaUrl)
+              );
               const canEditItem =
                 isCentralAdmin ||
                 (Boolean(session?.departmentId) &&
@@ -463,11 +667,51 @@ export function CmsNewsEventsTab({
                     </span>
                   </div>
 
-                  <h4 className="font-serif text-xl sm:text-2xl text-crema leading-snug">
-                    {item.title}
-                  </h4>
+                  <div className="flex items-start gap-4">
+                    {previewSrc && (
+                      <img
+                        src={previewSrc}
+                        alt={item.title}
+                        className="w-20 h-20 rounded-2xl object-cover border border-linea bg-charcoal shrink-0"
+                      />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <h4 className="font-serif text-xl sm:text-2xl text-crema leading-snug">
+                        {item.title}
+                      </h4>
+                      <p className="text-xs text-muted leading-relaxed">{item.summary}</p>
+                    </div>
+                  </div>
 
-                  <p className="text-xs text-muted leading-relaxed">{item.summary}</p>
+                  {/* Recursos adjuntos y Canva */}
+                  {(item.attachmentFileId || hasValidCanva) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {item.attachmentFileId && (
+                        <button
+                          type="button"
+                          disabled={downloadingId === item.id}
+                          onClick={() => void handleDownloadAttachment(item)}
+                          className="px-3 py-1 rounded-full border border-linea bg-surface text-[11px] text-warm hover:border-accent inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Paperclip className="w-3 h-3 text-accent" />
+                          {downloadingId === item.id
+                            ? 'Preparando descarga...'
+                            : 'Descargar adjunto'}
+                        </button>
+                      )}
+                      {hasValidCanva && item.canvaUrl && (
+                        <a
+                          href={item.canvaUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-3 py-1 rounded-full bg-accent-soft border border-accent text-[11px] text-accent font-semibold hover:opacity-90 inline-flex items-center gap-1.5"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          Abrir Recurso Canva
+                        </a>
+                      )}
+                    </div>
+                  )}
 
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2.5 border-t border-linea text-[11px]">
                     <span className="text-muted">
@@ -514,13 +758,13 @@ export function CmsNewsEventsTab({
                           )}
                         </button>
 
-                        {isCentralAdmin && (
-                          confirmDeleteId === item.id ? (
+                        {isCentralAdmin &&
+                          (confirmDeleteId === item.id ? (
                             <>
                               <button
                                 type="button"
                                 disabled={isItemBusy}
-                                onClick={() => void handleDeleteNews(item.id)}
+                                onClick={() => void handleDeleteNews(item)}
                                 className="px-2.5 py-1 rounded-full bg-accent text-white font-semibold"
                               >
                                 Confirmar
@@ -543,8 +787,7 @@ export function CmsNewsEventsTab({
                               <Trash2 className="w-3 h-3" />
                               Borrar
                             </button>
-                          )
-                        )}
+                          ))}
                       </div>
                     )}
                   </div>

@@ -9,6 +9,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { useRouter } from 'next/navigation';
 import { Amplify } from 'aws-amplify';
 import {
   fetchAuthSession,
@@ -27,6 +28,7 @@ import {
   type UserSecurityContext,
 } from '@/lib/security/rbac';
 import type { AmplifyOutputsData } from '@/lib/amplify-server-outputs';
+import { invalidateFileUrlCache } from '@/lib/files/fileUrlService';
 import { MyAccountModal } from './MyAccountModal';
 
 let configuredOnce = false;
@@ -181,6 +183,7 @@ export function AuthProvider({
   outputs: AmplifyOutputsData;
   children: ReactNode;
 }) {
+  const router = useRouter();
   const amplifyConfigured = Boolean(outputs);
   ensureAmplifyClientConfigured(outputs);
 
@@ -194,6 +197,18 @@ export function AuthProvider({
   const lastStorageWriteRef = useRef<number>(0);
   const sessionAuthTimeRef = useRef<number>(0);
   const logoutInProgressRef = useRef<boolean>(false);
+
+  const navigateToLogin = useCallback(
+    (reason?: 'inactivity_timeout') => {
+      const targetUrl =
+        reason === 'inactivity_timeout'
+          ? '/admin/login?reason=inactivity_timeout'
+          : '/admin/login';
+      router.replace(targetUrl);
+      router.refresh();
+    },
+    [router]
+  );
 
   const refreshSession = useCallback(
     async (forceRefresh = false): Promise<boolean> => {
@@ -312,6 +327,7 @@ export function AuthProvider({
 
         if (now - effectiveLastActivity >= timeoutMs) {
           clearStoredActivity();
+          invalidateFileUrlCache();
           try {
             const auditClient = generateClient<Schema>({ authMode: 'userPool' });
             await auditClient.mutations.logAuthEvent({
@@ -337,7 +353,7 @@ export function AuthProvider({
               window.location.pathname.startsWith('/admin') &&
               !window.location.pathname.startsWith('/admin/login')
             ) {
-              window.location.assign('/admin/login?reason=inactivity_timeout');
+              navigateToLogin('inactivity_timeout');
             }
           }
           return false;
@@ -369,7 +385,7 @@ export function AuthProvider({
         setLoading(false);
       }
     },
-    [amplifyConfigured]
+    [amplifyConfigured, navigateToLogin]
   );
 
   useEffect(() => {
@@ -400,6 +416,7 @@ export function AuthProvider({
         case 'signedOut':
         case 'tokenRefresh_failure':
           clearStoredActivity();
+          invalidateFileUrlCache();
           setSession(null);
           setAccountModalOpen(false);
           setInactivityWarningSeconds(null);
@@ -419,6 +436,7 @@ export function AuthProvider({
       if (logoutInProgressRef.current) return;
       logoutInProgressRef.current = true;
       clearStoredActivity();
+      invalidateFileUrlCache();
 
       if (amplifyConfigured && session) {
         try {
@@ -456,7 +474,7 @@ export function AuthProvider({
       setInactivityWarningSeconds(null);
       logoutInProgressRef.current = false;
 
-      // Navegación limpia para vaciar caché del Router de Next.js tras cerrar sesión
+      // Navegación limpia + router.refresh() para vaciar caché del Router tras cerrar sesión
       if (typeof window !== 'undefined') {
         window.sessionStorage.removeItem('idp_admin_redirect_guard');
 
@@ -468,14 +486,10 @@ export function AuthProvider({
           return;
         }
 
-        const targetUrl =
-          reason === 'inactivity_timeout'
-            ? '/admin/login?reason=inactivity_timeout'
-            : '/admin/login';
-        window.location.assign(targetUrl);
+        navigateToLogin(reason === 'inactivity_timeout' ? 'inactivity_timeout' : undefined);
       }
     },
-    [amplifyConfigured, session]
+    [amplifyConfigured, session, navigateToLogin]
   );
 
   // Control estricto de inactividad (15 min SA/ADM, 30 min operativos) persistido entre pestañas y suspensión
@@ -537,6 +551,7 @@ export function AuthProvider({
       if (event.key !== LAST_ACTIVITY_STORAGE_KEY) return;
       if (event.newValue === null) {
         // Otra pestaña cerró sesión o expiró
+        invalidateFileUrlCache();
         setSession(null);
         setAccountModalOpen(false);
         setInactivityWarningSeconds(null);
@@ -544,7 +559,7 @@ export function AuthProvider({
           window.location.pathname.startsWith('/admin') &&
           !window.location.pathname.startsWith('/admin/login')
         ) {
-          window.location.assign('/admin/login?reason=inactivity_timeout');
+          navigateToLogin('inactivity_timeout');
         }
         return;
       }
@@ -579,7 +594,7 @@ export function AuthProvider({
       window.removeEventListener('focus', handleVisibilityOrFocus);
       window.removeEventListener('storage', handleStorageSync);
     };
-  }, [session, logout]);
+  }, [session, logout, navigateToLogin]);
 
   return (
     <AuthContext.Provider

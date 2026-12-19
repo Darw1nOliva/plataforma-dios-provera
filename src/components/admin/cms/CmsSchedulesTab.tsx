@@ -1,6 +1,7 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Plus,
   ArrowUp,
@@ -28,6 +29,7 @@ interface CmsSchedulesTabProps {
 type ScheduleFilter = 'todos' | 'activos' | 'archivados';
 
 export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) {
+  const router = useRouter();
   const { session } = useAuth();
 
   const [filter, setFilter] = useState<ScheduleFilter>('todos');
@@ -48,6 +50,16 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
     [schedules]
   );
 
+  const counts = useMemo(() => {
+    let active = 0;
+    let archived = 0;
+    for (const item of sortedSchedules) {
+      if (item.status === 'ACTIVE') active += 1;
+      else archived += 1;
+    }
+    return { total: sortedSchedules.length, active, archived };
+  }, [sortedSchedules]);
+
   const filteredSchedules = useMemo(() => {
     return sortedSchedules.filter((item) => {
       if (filter === 'activos') return item.status === 'ACTIVE';
@@ -55,6 +67,17 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
       return true;
     });
   }, [sortedSchedules, filter]);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const handleKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && !busy) {
+        setModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [modalOpen, busy]);
 
   const openNewModal = () => {
     setEditingItem(null);
@@ -78,6 +101,19 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
     e.preventDefault();
     if (!session?.permissions.canManageCMS) return;
 
+    const cleanDay = dayOfWeek.trim();
+    const cleanTime = timeLabel.trim();
+    const cleanTitle = title.trim();
+    const cleanLocation = location.trim();
+
+    if (!cleanDay || !cleanTime || !cleanTitle || !cleanLocation) {
+      setFeedback({
+        type: 'error',
+        text: 'Completa todos los campos obligatorios antes de guardar la reunión.',
+      });
+      return;
+    }
+
     setBusy(true);
     setFeedback(null);
 
@@ -87,10 +123,10 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
       if (editingItem) {
         const res = await client.models.WeeklySchedule.update({
           id: editingItem.id,
-          dayOfWeek: dayOfWeek.trim(),
-          timeLabel: timeLabel.trim(),
-          title: title.trim(),
-          location: location.trim(),
+          dayOfWeek: cleanDay,
+          timeLabel: cleanTime,
+          title: cleanTitle,
+          location: cleanLocation,
           updatedBy: session.email,
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
@@ -101,10 +137,10 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
             ? Math.max(...sortedSchedules.map((s) => s.sortOrder)) + 1
             : 1;
         const res = await client.models.WeeklySchedule.create({
-          dayOfWeek: dayOfWeek.trim(),
-          timeLabel: timeLabel.trim(),
-          title: title.trim(),
-          location: location.trim(),
+          dayOfWeek: cleanDay,
+          timeLabel: cleanTime,
+          title: cleanTitle,
+          location: cleanLocation,
           sortOrder: nextOrder,
           status: 'ACTIVE',
           updatedBy: session.email,
@@ -119,6 +155,7 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
       setModalOpen(false);
       setEditingItem(null);
       await onRefresh();
+      router.refresh();
     } catch (err) {
       console.error('[SCHEDULE_SAVE_ERROR]', err);
       setFeedback({
@@ -131,6 +168,7 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
   };
 
   const handleMove = async (index: number, direction: -1 | 1) => {
+    if (!session?.permissions.canManageCMS) return;
     const targetIndex = index + direction;
     if (targetIndex < 0 || targetIndex >= filteredSchedules.length) return;
 
@@ -138,25 +176,31 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
     const swapWith = filteredSchedules[targetIndex];
 
     setBusy(true);
+    setFeedback(null);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const currentOrder = current.sortOrder;
       const swapOrder =
         swapWith.sortOrder === currentOrder ? currentOrder + direction : swapWith.sortOrder;
 
-      await Promise.all([
+      const [firstRes, secondRes] = await Promise.all([
         client.models.WeeklySchedule.update({
           id: current.id,
           sortOrder: swapOrder,
-          updatedBy: session?.email,
+          updatedBy: session.email,
         }),
         client.models.WeeklySchedule.update({
           id: swapWith.id,
           sortOrder: currentOrder,
-          updatedBy: session?.email,
+          updatedBy: session.email,
         }),
       ]);
+
+      if (firstRes.errors?.length) throw new Error(firstRes.errors[0]?.message);
+      if (secondRes.errors?.length) throw new Error(secondRes.errors[0]?.message);
+
       await onRefresh();
+      router.refresh();
     } catch (err) {
       console.error('[SCHEDULE_REORDER_ERROR]', err);
       setFeedback({ type: 'error', text: 'No se pudo cambiar el orden del horario.' });
@@ -166,15 +210,19 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
   };
 
   const handleToggleArchive = async (item: WeeklyScheduleRecord) => {
+    if (!session?.permissions.canManageCMS) return;
     setBusy(true);
+    setFeedback(null);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const nextStatus = item.status === 'ACTIVE' ? 'ARCHIVED' : 'ACTIVE';
-      await client.models.WeeklySchedule.update({
+      const res = await client.models.WeeklySchedule.update({
         id: item.id,
         status: nextStatus,
-        updatedBy: session?.email,
+        updatedBy: session.email,
       });
+      if (res.errors?.length) throw new Error(res.errors[0]?.message);
+
       setFeedback({
         type: 'success',
         text:
@@ -183,6 +231,7 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
             : 'Reunión archivada (oculta en el sitio público).',
       });
       await onRefresh();
+      router.refresh();
     } catch (err) {
       console.error('[SCHEDULE_ARCHIVE_ERROR]', err);
       setFeedback({ type: 'error', text: 'No se pudo actualizar el estado del horario.' });
@@ -192,13 +241,18 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
   };
 
   const handleConfirmDelete = async (id: string) => {
+    if (!session?.permissions.canManageCMS) return;
     setBusy(true);
+    setFeedback(null);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
-      await client.models.WeeklySchedule.delete({ id });
+      const res = await client.models.WeeklySchedule.delete({ id });
+      if (res.errors?.length) throw new Error(res.errors[0]?.message);
+
       setConfirmDeleteId(null);
       setFeedback({ type: 'success', text: 'Horario eliminado permanentemente.' });
       await onRefresh();
+      router.refresh();
     } catch (err) {
       console.error('[SCHEDULE_DELETE_ERROR]', err);
       setFeedback({ type: 'error', text: 'No se pudo eliminar el horario.' });
@@ -238,14 +292,14 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
         </div>
       )}
 
-      {/* Barra superior: izquierda [todos, Activos, Archivados], derecha [+ Nueva Reunión] */}
+      {/* Barra superior: izquierda [Todos, Activos, Archivados], derecha [Nueva Reunión] */}
       <div className="editorial-card-static rounded-3xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           {(
             [
-              { id: 'todos', label: 'todos' },
-              { id: 'activos', label: 'Activos' },
-              { id: 'archivados', label: 'Archivados' },
+              { id: 'todos', label: `Todos (${counts.total})` },
+              { id: 'activos', label: `Activos (${counts.active})` },
+              { id: 'archivados', label: `Archivados (${counts.archived})` },
             ] as const
           ).map((tab) => {
             const active = filter === tab.id;
@@ -272,17 +326,17 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
           className="px-5 py-2.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center justify-center gap-1.5 shrink-0"
         >
           <Plus className="w-3.5 h-3.5" />
-          + Nueva Reunión
+          Nueva Reunión
         </button>
       </div>
 
-      {/* Grid de Tarjetas (grid md:grid-cols-2 lg:grid-cols-3 gap-3.5) */}
+      {/* Grid de Tarjetas */}
       {filteredSchedules.length === 0 ? (
         <div className="editorial-card-static rounded-3xl p-10 text-center space-y-3">
           <CalendarClock className="w-8 h-8 text-muted mx-auto" />
           <p className="text-sm text-warm">
             No hay horarios registrados en esta vista. Haz clic en{' '}
-            <strong>+ Nueva Reunión</strong> para publicar el primer culto o encuentro.
+            <strong>Nueva Reunión</strong> para publicar el primer culto o encuentro.
           </p>
         </div>
       ) : (
@@ -303,7 +357,7 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
                           : 'bg-tinta2 text-muted border border-linea'
                       }`}
                     >
-                      {isActive ? 'activo' : 'archivado'}
+                      {isActive ? 'Activo' : 'Archivado'}
                     </span>
                     <span className="text-xs font-semibold text-accent">
                       {item.dayOfWeek} · {item.timeLabel}
@@ -412,6 +466,11 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
           role="dialog"
           aria-modal="true"
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={(ev) => {
+            if (ev.target === ev.currentTarget && !busy) {
+              setModalOpen(false);
+            }
+          }}
         >
           <div className="w-full max-w-lg editorial-card-static rounded-3xl p-6 sm:p-7 space-y-5">
             <div className="flex items-start justify-between gap-4">
@@ -431,6 +490,7 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
               </div>
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setModalOpen(false)}
                 className="p-2 rounded-full border border-linea text-muted hover:text-crema"
                 aria-label="Cerrar modal"
@@ -496,6 +556,7 @@ export function CmsSchedulesTab({ schedules, onRefresh }: CmsSchedulesTabProps) 
               <div className="flex justify-end gap-3 pt-2">
                 <button
                   type="button"
+                  disabled={busy}
                   onClick={() => setModalOpen(false)}
                   className="px-4 py-2 rounded-full border border-linea text-xs sm:text-sm text-warm"
                 >
