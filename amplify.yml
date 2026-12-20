@@ -1,16 +1,21 @@
 version: 1
 backend:
   phases:
+    preBuild:
+      commands:
+        - nvm install 22 && nvm use 22
+        - npm install --no-audit --no-fund --cache .npm
     build:
       commands:
-        - nvm use 22 || nvm install 22
-        - npm install --no-audit --no-fund --cache .npm
         - npx ampx pipeline-deploy --branch $AWS_BRANCH --app-id $AWS_APP_ID
 frontend:
   phases:
+    preBuild:
+      commands:
+        - nvm install 22 && nvm use 22
     build:
       commands:
-        - nvm use 22 || nvm install 22
+        - export NODE_OPTIONS="--max-old-space-size=4096"
         - npm run build
   artifacts:
     baseDirectory: .next
@@ -20,4 +25,3 @@ frontend:
     paths:
       - .next/cache/**/*
       - .npm/**/*
-      - node_modules/**/*
