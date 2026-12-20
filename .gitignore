@@ -103,3 +103,4 @@ service-account*.json
 
 # Variables de Vercel y otros
 .dev.vars
+package-lock.json
