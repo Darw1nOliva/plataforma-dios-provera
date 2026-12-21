@@ -7,6 +7,7 @@ import {
   UpdateCommand,
   DeleteCommand,
   QueryCommand,
+  ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 import {
   S3Client,
@@ -325,38 +326,96 @@ async function writeAuditLog(entry: {
     })
   );
 }
-
 async function loadVerifiedActor(identity?: AppSyncIdentity | null): Promise<ActorContext | null> {
   const userId = identity?.sub ?? identity?.claims?.sub ?? '';
-  if (!userId || !USER_PROFILE_TABLE) return null;
+  const claimEmail =
+    typeof identity?.claims?.email === 'string'
+      ? identity.claims.email.trim().toLowerCase()
+      : '';
 
-  const res = await ddb.send(
-    new GetCommand({
-      TableName: USER_PROFILE_TABLE,
-      Key: { userId },
-    })
-  );
+  if ((!userId && !claimEmail) || !USER_PROFILE_TABLE) return null;
 
-  const item = res.Item;
-  if (!item) return null;
+  // 1. Búsqueda primaria O(1) por sub de Cognito
+  let item: Record<string, unknown> | undefined;
+  if (userId) {
+    const res = await ddb.send(
+      new GetCommand({
+        TableName: USER_PROFILE_TABLE,
+        Key: { userId },
+      })
+    );
+    item = res.Item;
+  }
+
+  // 2. Respaldo por correo verificado (si el perfil fue pre-creado antes de vincular el sub)
+  if (!item && claimEmail) {
+    const scanRes = await ddb.send(
+      new ScanCommand({
+        TableName: USER_PROFILE_TABLE,
+        FilterExpression: 'email = :email',
+        ExpressionAttributeValues: {
+          ':email': claimEmail,
+        },
+      })
+    );
+    item = scanRes.Items?.[0];
+  }
+
+  // 3. Respaldo controlado si Cognito confirma pertenencia a los grupos SA o ADM
+  if (!item) {
+    const claimsRecord = identity?.claims as Record<string, unknown> | undefined;
+    const rawGroups = claimsRecord?.['cognito:groups'];
+    const cognitoGroups = Array.isArray(rawGroups)
+      ? rawGroups.map((g) => String(g))
+      : typeof rawGroups === 'string'
+        ? rawGroups.split(',').map((g) => g.trim())
+        : [];
+
+    const fallbackRole: BaseRole | null = cognitoGroups.includes('SA')
+      ? 'SA'
+      : cognitoGroups.includes('ADM')
+        ? 'ADM'
+        : null;
+
+    if (!fallbackRole) return null;
+
+    return {
+      userId: userId || claimEmail,
+      email: claimEmail || 'admin@addiosproveera.org',
+      fullName: 'Administrador Institucional',
+      baseRole: fallbackRole,
+      churchId: DEFAULT_CHURCH_ID,
+      departmentId: null,
+      canMedia: true,
+      status: 'ACTIVE',
+    };
+  }
 
   const churchId =
     typeof item.churchId === 'string' && item.churchId.trim().length > 0
       ? item.churchId.trim()
       : DEFAULT_CHURCH_ID;
 
+  const resolvedRole = (item.baseRole as BaseRole) ?? 'MIEM';
+  const rawStatus = (item.status as ActorContext['status']) ?? 'ACTIVE';
+
+  // Permite operar a SA/ADM autenticados si aún figuran en FIRST_LOGIN; bloquea DISABLED/SUSPENDED
+  const effectiveStatus =
+    rawStatus === 'FIRST_LOGIN' && (resolvedRole === 'SA' || resolvedRole === 'ADM')
+      ? 'ACTIVE'
+      : rawStatus;
+
   return {
-    userId,
-    email: String(item.email ?? identity?.claims?.email ?? 'desconocido@addiosproveera.org'),
+    userId: userId || String(item.userId ?? ''),
+    email: String(item.email ?? claimEmail ?? 'desconocido@addiosproveera.org'),
     fullName: String(item.fullName ?? 'Usuario Institucional'),
-    baseRole: (item.baseRole as BaseRole) ?? 'MIEM',
+    baseRole: resolvedRole,
     churchId,
     departmentId: item.departmentId ? String(item.departmentId) : null,
-    canMedia: Boolean(item.canMedia),
-    status: (item.status as ActorContext['status']) ?? 'ACTIVE',
+    canMedia: Boolean(item.canMedia) || resolvedRole === 'SA' || resolvedRole === 'ADM',
+    status: effectiveStatus,
   };
 }
-
 // ============================================================================
 // VALIDACIÓN Y SANITIZACIÓN DE CONTENIDO REAL (IMÁGENES, SVG, PDF, CSV)
 // ============================================================================
