@@ -258,7 +258,7 @@ export const fetchPublicPortalDataServer = cache(
             canvaUrl: raw.canvaUrl ?? null,
             isPinned: Boolean(item.isPinned),
             status: 'PUBLISHED',
-            authorUserId: item.authorUserId,
+            authorUserId: '',
             authorName: item.authorName,
             authorRole: item.authorRole,
             publishedAt: item.publishedAt,

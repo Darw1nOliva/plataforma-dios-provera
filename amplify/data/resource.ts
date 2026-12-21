@@ -32,7 +32,7 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
     ]),
 
-  // Bitácora Global de Ciberseguridad (INMUTABLE: sin update ni delete para nadie)
+  // Bitácora Global de Ciberseguridad (INMUTABLE: solo lectura directa para SA y AUD)
   SecurityAuditLog: a
     .model({
       timestamp: a.datetime().required(),
@@ -47,14 +47,11 @@ const schema = a.schema({
       details: a.string(),
     })
     .authorization((allow) => [
-      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
+      allow.groups(['SA', 'AUD']).to(['read']),
     ]),
 
   // =========================================================
   // MÓDULO ADMINISTRADOR DE ARCHIVOS (ZERO TRUST + AISLAMIENTO POR IGLESIA)
-  // Toda lectura/escritura ocurre exclusivamente a través de la Lambda `fileManager`.
-  // `disableOperations` suprime los campos CRUD autogenerados en GraphQL sin afectar
-  // la creación de las tablas DynamoDB ni sus índices secundarios.
   // =========================================================
   FileFolder: a
     .model({
@@ -137,7 +134,6 @@ const schema = a.schema({
   // MÓDULO 3 — CMS INSTITUCIONAL Y PORTAL PÚBLICO (2.1 A 2.7)
   // =========================================================
 
-  // 2.1 Identidad, Estilo Visual, Quiénes Somos (2.3) y Ubicación/Contactos (2.5)
   SiteSettings: a
     .model({
       settingKey: a.id().required(),
@@ -159,13 +155,11 @@ const schema = a.schema({
       churchNameFont: a.enum(['DEFAULT', 'DANCING_SCRIPT', 'GREAT_VIBES', 'CAVEAT']),
       appFont: a.enum(['DEFAULT', 'MERRIWEATHER', 'OPEN_SANS', 'INTER', 'LIBRE_BASKERVILLE']),
 
-      // 2.3 Quiénes Somos (Visión, Misión e Historia)
       aboutSubtitle: a.string(),
       vision: a.string(),
       mission: a.string(),
       history: a.string(),
 
-      // 2.5 Ubicación y Contactos
       address: a.string(),
       addressReference: a.string(),
       googleMapsUrl: a.string(),
@@ -178,10 +172,8 @@ const schema = a.schema({
       instagramUrl: a.string(),
       tiktokUrl: a.string(),
 
-      // 2.6 Catálogo dinámico de categorías de noticias/eventos
       newsCategories: a.string().array(),
 
-      // 2.7 Control de visibilidad futura de slots dinámicos
       paypalEnabled: a.boolean().default(false),
       projectsSectionVisible: a.boolean().default(false),
       donationsSectionVisible: a.boolean().default(false),
@@ -197,7 +189,6 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM']).to(['create', 'update']),
     ]),
 
-  // 2.2 Horarios de Cultos y Reuniones Semanales
   WeeklySchedule: a
     .model({
       dayOfWeek: a.string().required(),
@@ -215,7 +206,6 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM']).to(['create', 'update', 'delete']),
     ]),
 
-  // 2.3 Liderazgo (Pastor Principal, Cuerpo Oficial/Diáconos, Líderes)
   LeadershipMember: a
     .model({
       fullName: a.string().required(),
@@ -236,7 +226,6 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM']).to(['create', 'update', 'delete']),
     ]),
 
-  // 2.4 Ministerios y Departamentos Activos (Fuente Única de Verdad)
   Ministry: a
     .model({
       slug: a.string().required(),
@@ -258,7 +247,6 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM']).to(['create', 'update']),
     ]),
 
-  // 2.4 Directivas por Departamento con Vigencia por Período e Historial
   MinistryBoardTerm: a
     .model({
       ministryId: a.string().required(),
@@ -277,8 +265,7 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM']).to(['create', 'update']),
     ]),
 
-  // 2.6 Menú de Noticias, Próximos Eventos, Avisos y Recursos Canva
-  // Zero Trust: solo lectura en GraphQL; toda publicación/edición pasa por cmsAdmin
+  // Zero Trust: sin `authorUserId` expuesto públicamente en GraphQL; edición exclusiva vía cmsAdmin
   NewsEvent: a
     .model({
       title: a.string().required(),
@@ -294,7 +281,6 @@ const schema = a.schema({
       canvaUrl: a.string(),
       isPinned: a.boolean().default(false),
       status: a.enum(['PUBLISHED', 'ARCHIVED']),
-      authorUserId: a.string().required(),
       authorName: a.string().required(),
       authorRole: a.string().required(),
       publishedAt: a.datetime().required(),
@@ -608,9 +594,10 @@ const schema = a.schema({
     .arguments({
       email: a.string().required(),
       backupCode: a.string().required(),
+      turnstileToken: a.string(),
     })
     .returns(a.ref('MfaRecoveryResult'))
-    .authorization((allow) => [allow.guest()])
+    .authorization((allow) => [allow.guest(), allow.publicApiKey()])
     .handler(a.handler.function(authSecurity)),
 
   logAuthEvent: a
@@ -734,7 +721,7 @@ export const data = defineData({
   authorizationModes: {
     defaultAuthorizationMode: 'userPool',
     apiKeyAuthorizationMode: {
-      expiresInDays: 30,
+      expiresInDays: 365,
     },
   },
 });

@@ -1,4 +1,3 @@
-
 import { defineBackend } from '@aws-amplify/backend';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { auth } from './auth/resource';
@@ -66,6 +65,8 @@ const fileFolderTable = backend.data.resources.tables['FileFolder'];
 const storedFileTable = backend.data.resources.tables['StoredFile'];
 const fileReferenceTable = backend.data.resources.tables['FileReference'];
 
+const appBaseUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? 'https://addiosproveera.org').replace(/\/$/, '');
+
 // 5. Permisos mínimos estrictos para la Lambda auth-security (Módulo 1)
 userProfileTable.grantReadWriteData(backend.authSecurity.resources.lambda);
 auditLogTable.grantWriteData(backend.authSecurity.resources.lambda);
@@ -73,6 +74,7 @@ auditLogTable.grantWriteData(backend.authSecurity.resources.lambda);
 backend.authSecurity.addEnvironment('USER_POOL_ID', backend.auth.resources.userPool.userPoolId);
 backend.authSecurity.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
 backend.authSecurity.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
+backend.authSecurity.addEnvironment('TURNSTILE_SECRET_KEY', process.env.TURNSTILE_SECRET_KEY ?? '');
 
 backend.authSecurity.resources.lambda.addToRolePolicy(
   new PolicyStatement({
@@ -92,6 +94,7 @@ auditLogTable.grantWriteData(backend.userAdmin.resources.lambda);
 backend.userAdmin.addEnvironment('USER_POOL_ID', backend.auth.resources.userPool.userPoolId);
 backend.userAdmin.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
 backend.userAdmin.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
+backend.userAdmin.addEnvironment('APP_BASE_URL', appBaseUrl);
 
 backend.userAdmin.resources.lambda.addToRolePolicy(
   new PolicyStatement({
@@ -148,4 +151,3 @@ backend.fileManager.addEnvironment('STORED_FILE_TABLE', storedFileTable.tableNam
 backend.fileManager.addEnvironment('FILE_REFERENCE_TABLE', fileReferenceTable.tableName);
 backend.fileManager.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
 backend.fileManager.addEnvironment('STORAGE_BUCKET_NAME', mediaBucket.bucketName);
-

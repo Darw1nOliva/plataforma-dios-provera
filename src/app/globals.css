@@ -575,14 +575,13 @@ input[type='checkbox'] {
 }
 
 @media (prefers-reduced-motion: reduce) {
-
   .pulse-ring,
   .bio-scan-line {
     animation: none;
   }
 
-  ::view-transition-group(),
-  ::view-transition-old(),
+  ::view-transition-group(*),
+  ::view-transition-old(*),
   ::view-transition-new(*) {
     animation-duration: 0.001ms !important;
     animation-delay: 0s !important;

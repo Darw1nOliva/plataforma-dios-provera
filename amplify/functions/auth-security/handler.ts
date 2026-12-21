@@ -14,6 +14,7 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { sendCloudflareEmail } from '../cloudflare-mailer/handler';
+import { assertActiveUserProfile } from '../_shared/actor-guard';
 
 const cognito = new CognitoIdentityProviderClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -21,21 +22,25 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const USER_POOL_ID = process.env.USER_POOL_ID ?? '';
 const USER_PROFILE_TABLE = process.env.USER_PROFILE_TABLE ?? '';
 const AUDIT_LOG_TABLE = process.env.AUDIT_LOG_TABLE ?? '';
+const TURNSTILE_SECRET_KEY = (process.env.TURNSTILE_SECRET_KEY ?? '').trim();
 
 const BACKUP_CODE_COUNT = 8;
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROLE_PRECEDENCE = ['SA', 'ADM', 'LIDER', 'OP', 'AUD', 'MIEM'] as const;
 
-/**
- * Amplify Gen 2 (`a.handler.function`) envía `fieldName` en la raíz del evento,
- * mientras que resolvers VTL/AppSync clásicos usan `event.info.fieldName`.
- * Soportamos ambos formatos para evitar `Cannot read properties of undefined (reading 'fieldName')`.
- */
+const MFA_RECOVERY_MAX_ATTEMPTS = 5;
+const MFA_RECOVERY_COOLDOWN_MS = 15 * 60 * 1000; // 15 minutos (no bloquea cuenta Cognito SA)
+const GENERIC_RECOVERY_REJECT_MSG =
+  'No pudimos validar los datos proporcionados. Verifica tu correo y código de respaldo.';
+
 type AmplifyDataFunctionEvent = Partial<AppSyncResolverEvent<Record<string, unknown>>> & {
   fieldName?: string;
   typeName?: string;
   arguments?: Record<string, unknown>;
   identity?: AppSyncIdentityCognito | Record<string, unknown> | null;
+  request?: {
+    headers?: Record<string, string | undefined>;
+  };
 };
 
 function resolveFieldName(event: AmplifyDataFunctionEvent): string {
@@ -47,9 +52,19 @@ function resolvePrimaryRole(groups?: string[] | null): string {
   return ROLE_PRECEDENCE.find((role) => list.includes(role)) ?? 'MIEM';
 }
 
-function extractSourceIp(identity: AppSyncIdentityCognito | null): string {
-  if (!identity || !Array.isArray(identity.sourceIp)) return '';
-  return String(identity.sourceIp[0] ?? '').slice(0, 64);
+function extractClientIp(event: AmplifyDataFunctionEvent): string {
+  const identity = event.identity as AppSyncIdentityCognito | undefined;
+  if (identity && Array.isArray(identity.sourceIp) && identity.sourceIp[0]) {
+    return String(identity.sourceIp[0]).slice(0, 64);
+  }
+  const forwarded =
+    event.request?.headers?.['x-forwarded-for'] ??
+    event.request?.headers?.['X-Forwarded-For'] ??
+    '';
+  if (forwarded) {
+    return forwarded.split(',')[0].trim().slice(0, 64);
+  }
+  return '';
 }
 
 function formatHondurasNow(): string {
@@ -89,6 +104,46 @@ function verifyBackupCodeHash(plainCode: string, storedHash: string): boolean {
   const storedBuf = Buffer.from(keyHex, 'hex');
   if (derived.length !== storedBuf.length) return false;
   return crypto.timingSafeEqual(derived, storedBuf);
+}
+
+async function verifyTurnstileChallenge(
+  token: string,
+  remoteIp: string
+): Promise<{ ok: boolean; reason?: string }> {
+  if (!TURNSTILE_SECRET_KEY) {
+    return { ok: true, reason: 'SECRET_NOT_CONFIGURED' };
+  }
+  const cleanToken = token.trim();
+  if (cleanToken.length < 10) {
+    return { ok: false, reason: 'MISSING_TOKEN' };
+  }
+
+  try {
+    const body = new URLSearchParams({
+      secret: TURNSTILE_SECRET_KEY,
+      response: cleanToken,
+    });
+    if (remoteIp) {
+      body.set('remoteip', remoteIp);
+    }
+
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+
+    if (!res.ok) {
+      return { ok: false, reason: `HTTP_${res.status}` };
+    }
+
+    const payload = (await res.json()) as { success?: boolean };
+    return payload.success === true
+      ? { ok: true }
+      : { ok: false, reason: 'INVALID_TURNSTILE_TOKEN' };
+  } catch {
+    return { ok: false, reason: 'TURNSTILE_NETWORK_ERROR' };
+  }
 }
 
 async function resolveUserFromCognito(
@@ -181,8 +236,10 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     }
 
     const userId = identity.sub;
+    await assertActiveUserProfile(ddb, USER_PROFILE_TABLE, userId);
+
     const role = resolvePrimaryRole(identity.groups);
-    const sourceIp = extractSourceIp(identity);
+    const sourceIp = extractClientIp(event);
     const { email, fullName } = await resolveUserFromCognito(
       userId,
       String(identity.claims?.email ?? `${userId}@local.invalid`),
@@ -200,7 +257,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
 
     const now = new Date().toISOString();
 
-    // Sincronizamos baseRole con el grupo firmado de Cognito y almacenamos solo hashes scrypt
     await ddb.send(
       new UpdateCommand({
         TableName: USER_PROFILE_TABLE,
@@ -246,11 +302,31 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
   if (fieldName === 'recoverMfaWithBackupCode') {
     const emailInput = String(event.arguments?.email ?? '').trim().toLowerCase();
     const codeInput = String(event.arguments?.backupCode ?? '').trim();
+    const turnstileToken = String(event.arguments?.turnstileToken ?? '').trim();
+    const sourceIp = extractClientIp(event);
+
+    const turnstile = await verifyTurnstileChallenge(turnstileToken, sourceIp);
+    if (!turnstile.ok) {
+      await writeAuditLog({
+        actorUserId: 'ANONYMOUS',
+        actorEmail: emailInput || 'unknown',
+        actorRole: 'UNKNOWN',
+        action: 'MFA_RECOVERY_TURNSTILE_REJECTED',
+        method: 'TURNSTILE+BACKUP_CODE',
+        outcome: 'BLOCKED',
+        ipAddress: sourceIp,
+        details: `Verificación Turnstile rechazada (${turnstile.reason ?? 'INVALID'}).`,
+      });
+      return {
+        ok: false,
+        message: 'No pudimos verificar la validación de seguridad. Recarga el desafío e inténtalo de nuevo.',
+      };
+    }
 
     if (!emailInput || normalizeCode(codeInput).length !== 8) {
       return {
         ok: false,
-        message: 'Correo o código de respaldo inválido. Verifica los 8 caracteres.',
+        message: GENERIC_RECOVERY_REJECT_MSG,
       };
     }
 
@@ -269,19 +345,20 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     const userId = matchedUser?.Attributes?.find((a) => a.Name === 'sub')?.Value;
     const cognitoUsername = matchedUser?.Username;
 
-    if (!userId || !cognitoUsername) {
+    if (!userId || !cognitoUsername || matchedUser?.Enabled === false) {
       await writeAuditLog({
-        actorUserId: 'ANONYMOUS',
+        actorUserId: userId ?? 'ANONYMOUS',
         actorEmail: emailInput,
         actorRole: 'UNKNOWN',
         action: 'MFA_RECOVERY_ATTEMPT',
         method: 'BACKUP_CODE',
         outcome: 'FAILED',
-        details: 'Intento de recuperación con credenciales no coincidentes.',
+        ipAddress: sourceIp,
+        details: 'Intento de recuperación sobre cuenta inexistente o deshabilitada en Cognito.',
       });
       return {
         ok: false,
-        message: 'No pudimos validar el correo y código de respaldo proporcionados.',
+        message: GENERIC_RECOVERY_REJECT_MSG,
       };
     }
 
@@ -292,35 +369,117 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    const currentHashes = (profileRes.Item?.backupCodesHashes as string[] | undefined) ?? [];
-    const matchedIndex = currentHashes.findIndex((h) => verifyBackupCodeHash(codeInput, h));
+    const profileItem = profileRes.Item;
+    const targetRole = String(profileItem?.baseRole ?? 'UNKNOWN');
 
-    if (matchedIndex === -1) {
+    if (profileItem?.status === 'DISABLED') {
       await writeAuditLog({
         actorUserId: userId,
         actorEmail: emailInput,
-        actorRole: String(profileRes.Item?.baseRole ?? 'UNKNOWN'),
+        actorRole: targetRole,
         action: 'MFA_RECOVERY_ATTEMPT',
         targetResource: `UserProfile:${userId}`,
         method: 'BACKUP_CODE',
         outcome: 'REJECTED',
-        details: 'Código de respaldo incorrecto o ya utilizado.',
+        ipAddress: sourceIp,
+        details: 'Intento de recuperación MFA rechazado: perfil institucional en estado DISABLED.',
       });
       return {
         ok: false,
-        message: 'No pudimos validar el correo y código de respaldo proporcionados.',
+        message: GENERIC_RECOVERY_REJECT_MSG,
+      };
+    }
+
+    const lockedUntil =
+      typeof profileItem?._mfaRecoveryLockedUntil === 'string'
+        ? Date.parse(profileItem._mfaRecoveryLockedUntil)
+        : 0;
+    if (lockedUntil > Date.now()) {
+      await writeAuditLog({
+        actorUserId: userId,
+        actorEmail: emailInput,
+        actorRole: targetRole,
+        action: 'MFA_RECOVERY_RATE_LIMITED',
+        targetResource: `UserProfile:${userId}`,
+        method: 'BACKUP_CODE',
+        outcome: 'BLOCKED',
+        ipAddress: sourceIp,
+        details: 'Intento bloqueado por enfriamiento temporal tras múltiples códigos inválidos.',
+      });
+      return {
+        ok: false,
+        message: 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.',
+      };
+    }
+
+    const currentHashes = (profileItem?.backupCodesHashes as string[] | undefined) ?? [];
+    const matchedIndex = currentHashes.findIndex((h) => verifyBackupCodeHash(codeInput, h));
+
+    if (matchedIndex === -1) {
+      const prevAttempts = Number(profileItem?._mfaRecoveryAttempts ?? 0);
+      const nextAttempts = prevAttempts + 1;
+      const shouldLock = nextAttempts >= MFA_RECOVERY_MAX_ATTEMPTS;
+      const nowIso = new Date().toISOString();
+
+      await ddb.send(
+        new UpdateCommand({
+          TableName: USER_PROFILE_TABLE,
+          Key: { userId },
+          UpdateExpression: shouldLock
+            ? 'SET #att = :zero, #lock = :lockUntil, updatedAt = :now'
+            : 'SET #att = :att, updatedAt = :now',
+          ExpressionAttributeNames: shouldLock
+            ? { '#att': '_mfaRecoveryAttempts', '#lock': '_mfaRecoveryLockedUntil' }
+            : { '#att': '_mfaRecoveryAttempts' },
+          ExpressionAttributeValues: shouldLock
+            ? {
+                ':zero': 0,
+                ':lockUntil': new Date(Date.now() + MFA_RECOVERY_COOLDOWN_MS).toISOString(),
+                ':now': nowIso,
+              }
+            : {
+                ':att': nextAttempts,
+                ':now': nowIso,
+              },
+        })
+      );
+
+      await writeAuditLog({
+        actorUserId: userId,
+        actorEmail: emailInput,
+        actorRole: targetRole,
+        action: 'MFA_RECOVERY_ATTEMPT',
+        targetResource: `UserProfile:${userId}`,
+        method: 'BACKUP_CODE',
+        outcome: shouldLock ? 'BLOCKED' : 'REJECTED',
+        ipAddress: sourceIp,
+        details: shouldLock
+          ? 'Código incorrecto; ventana de enfriamiento de 15 minutos activada.'
+          : `Código de respaldo incorrecto o ya utilizado (intento ${nextAttempts}/${MFA_RECOVERY_MAX_ATTEMPTS}).`,
+      });
+
+      return {
+        ok: false,
+        message: shouldLock
+          ? 'Demasiados intentos fallidos. Espera 15 minutos antes de volver a intentarlo.'
+          : GENERIC_RECOVERY_REJECT_MSG,
       };
     }
 
     const updatedHashes = currentHashes.filter((_, idx) => idx !== matchedIndex);
 
-    // Quemado atómico del código de respaldo usado
+    // Quemado atómico del código usado y limpieza de contadores de intentos
     await ddb.send(
       new UpdateCommand({
         TableName: USER_PROFILE_TABLE,
         Key: { userId },
-        UpdateExpression: 'SET backupCodesHashes = :next, updatedAt = :now',
+        UpdateExpression:
+          'SET backupCodesHashes = :next, updatedAt = :now REMOVE #att, #lock',
         ConditionExpression: 'backupCodesHashes = :expected',
+        ExpressionAttributeNames: {
+          '#att': '_mfaRecoveryAttempts',
+          '#lock': '_mfaRecoveryLockedUntil',
+        },
         ExpressionAttributeValues: {
           ':next': updatedHashes,
           ':expected': currentHashes,
@@ -350,11 +509,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     await writeAuditLog({
       actorUserId: userId,
       actorEmail: emailInput,
-      actorRole: String(profileRes.Item?.baseRole ?? 'UNKNOWN'),
+      actorRole: targetRole,
       action: 'MFA_RESET_VIA_BACKUP_CODE',
       targetResource: `UserProfile:${userId}`,
       method: 'BACKUP_CODE',
       outcome: 'SUCCESS',
+      ipAddress: sourceIp,
       details: `Código quemado correctamente. Quedan ${updatedHashes.length} códigos disponibles. TOTP reiniciado.`,
     });
 
@@ -394,11 +554,13 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       throw new Error('No autorizado.');
     }
 
+    const userId = identity.sub;
+    await assertActiveUserProfile(ddb, USER_PROFILE_TABLE, userId);
+
     const action = String(event.arguments?.action ?? 'AUTH_EVENT').slice(0, 64);
     const details = String(event.arguments?.details ?? '').slice(0, 280);
-    const userId = identity.sub;
     const role = resolvePrimaryRole(identity.groups);
-    const sourceIp = extractSourceIp(identity);
+    const sourceIp = extractClientIp(event);
     const { email, fullName } = await resolveUserFromCognito(
       userId,
       String(identity.claims?.email ?? `${userId}@local.invalid`),

@@ -24,6 +24,15 @@ import {
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
 import { sendCloudflareEmail, type MailerResult } from '../cloudflare-mailer/handler';
+import { assertActiveUserProfile } from '../_shared/actor-guard';
+import {
+  STEP_UP_CODE_TTL_MS,
+  FRESH_AUTH_STANDARD_SECONDS,
+  FRESH_AUTH_MFA_RESET_SECONDS,
+  hashSecretCode,
+  verifyStepUpAuth,
+  type StepUpChallengeRecord,
+} from '../_shared/step-up';
 
 const cognito = new CognitoIdentityProviderClient({});
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -31,21 +40,12 @@ const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const USER_POOL_ID = process.env.USER_POOL_ID ?? '';
 const USER_PROFILE_TABLE = process.env.USER_PROFILE_TABLE ?? '';
 const AUDIT_LOG_TABLE = process.env.AUDIT_LOG_TABLE ?? '';
-const APP_BASE_URL = (process.env.APP_BASE_URL ?? 'https://dev.addiosproveera.org').replace(/\/$/, '');
+const APP_BASE_URL = (process.env.APP_BASE_URL ?? 'https://addiosproveera.org').replace(/\/$/, '');
 
 type BaseRole = 'SA' | 'ADM' | 'LIDER' | 'OP' | 'AUD' | 'MIEM';
 const VALID_ROLES: readonly BaseRole[] = ['SA', 'ADM', 'LIDER', 'OP', 'AUD', 'MIEM'];
 const ELEVATED_ROLES: readonly BaseRole[] = ['SA', 'ADM'];
 
-const STEP_UP_CODE_TTL_MS = 5 * 60 * 1000; // 5 minutos
-const STEP_UP_MAX_ATTEMPTS = 3;
-const FRESH_AUTH_STANDARD_SECONDS = 300; // 5 minutos para cambios de rol/estado/contraseña
-const FRESH_AUTH_MFA_RESET_SECONDS = 120; // 2 minutos para reseteo MFA asistido
-
-/**
- * Amplify Gen 2 (`a.handler.function`) envía `fieldName` en la raíz del evento,
- * mientras que resolvers AppSync clásicos usan `event.info.fieldName`.
- */
 type AmplifyDataFunctionEvent = Partial<AppSyncResolverEvent<Record<string, unknown>>> & {
   fieldName?: string;
   typeName?: string;
@@ -60,14 +60,6 @@ function resolveFieldName(event: AmplifyDataFunctionEvent): string {
 function formatMailErrorForAudit(res: MailerResult): string {
   const code = res.errorCode !== undefined ? `[${res.errorCode}] ` : '';
   return `${code}${res.errorMessage ?? 'error desconocido'}`.slice(0, 180);
-}
-
-interface StepUpChallengeRecord {
-  hash: string;
-  action: string;
-  targetUserId: string;
-  expiresAt: string;
-  attempts: number;
 }
 
 interface ActorContext {
@@ -179,21 +171,6 @@ function generateStrongTemporaryPassword(): string {
   return chars.join('');
 }
 
-function hashSecretCode(code: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(code.trim(), salt, 32).toString('hex');
-  return `${salt}:${derived}`;
-}
-
-function verifySecretCode(code: string, storedHash: string): boolean {
-  const [salt, keyHex] = storedHash.split(':');
-  if (!salt || !keyHex) return false;
-  const derived = crypto.scryptSync(code.trim(), salt, 32);
-  const storedBuf = Buffer.from(keyHex, 'hex');
-  if (derived.length !== storedBuf.length) return false;
-  return crypto.timingSafeEqual(derived, storedBuf);
-}
-
 /**
  * Matriz de Roles v2.0 + Segregación de Funciones (SoD) en servidor.
  */
@@ -216,8 +193,8 @@ function sanitizeCapabilitiesForRole(
   }
   if (baseRole === 'LIDER') {
     return {
-      canFinance: false, // SoD: LIDER valida/publica, no crea borradores
-      canActivities: false, // LIDER ya puede crear actividades por rol base
+      canFinance: false, // SoD: LIDER valida/sugiere, no crea borradores
+      canActivities: false,
       canMedia: Boolean(input.canMedia),
       canGeneralTreasury: Boolean(input.canGeneralTreasury),
     };
@@ -291,6 +268,8 @@ async function resolveActor(
   }
 
   const userId = identity.sub;
+  await assertActiveUserProfile(ddb, USER_PROFILE_TABLE, userId);
+
   let email = String(identity.claims?.email ?? '');
   let fullName = String(identity.claims?.name ?? 'Administrador');
 
@@ -401,156 +380,6 @@ async function countEnabledSuperAdmins(): Promise<number> {
   return count;
 }
 
-async function verifyStepUpAuth(params: {
-  actor: ActorContext;
-  action: string;
-  targetUserId: string;
-  stepUpCode?: string;
-  maxFreshSeconds: number;
-}): Promise<{ ok: boolean; method: string; errorMessage?: string }> {
-  const { actor, action, targetUserId, stepUpCode, maxFreshSeconds } = params;
-  const cleanCode = (stepUpCode ?? '').replace(/\D/g, '');
-
-  if (cleanCode.length > 0) {
-    if (cleanCode.length !== 6) {
-      return {
-        ok: false,
-        method: 'STEP_UP_CODE',
-        errorMessage: 'El código de verificación Step-Up debe tener exactamente 6 dígitos.',
-      };
-    }
-
-    const profileRes = await ddb.send(
-      new GetCommand({
-        TableName: USER_PROFILE_TABLE,
-        Key: { userId: actor.userId },
-      })
-    );
-
-    const challenge = profileRes.Item?._stepUpChallenge as StepUpChallengeRecord | undefined;
-    if (!challenge) {
-      return {
-        ok: false,
-        method: 'STEP_UP_CODE',
-        errorMessage: 'No hay un código Step-Up activo. Solicita un nuevo código de verificación.',
-      };
-    }
-
-    if (Date.now() > Date.parse(challenge.expiresAt)) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: USER_PROFILE_TABLE,
-          Key: { userId: actor.userId },
-          UpdateExpression: 'REMOVE #ch SET updatedAt = :now',
-          ExpressionAttributeNames: { '#ch': '_stepUpChallenge' },
-          ExpressionAttributeValues: { ':now': new Date().toISOString() },
-        })
-      );
-      return {
-        ok: false,
-        method: 'STEP_UP_CODE',
-        errorMessage: 'El código Step-Up expiró. Solicita un código nuevo para continuar.',
-      };
-    }
-
-    if (
-      challenge.action !== action ||
-      (challenge.targetUserId && challenge.targetUserId !== targetUserId)
-    ) {
-      return {
-        ok: false,
-        method: 'STEP_UP_CODE',
-        errorMessage: 'El código Step-Up no corresponde a esta operación o usuario objetivo.',
-      };
-    }
-
-    if (challenge.attempts >= STEP_UP_MAX_ATTEMPTS) {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: USER_PROFILE_TABLE,
-          Key: { userId: actor.userId },
-          UpdateExpression: 'REMOVE #ch SET updatedAt = :now',
-          ExpressionAttributeNames: { '#ch': '_stepUpChallenge' },
-          ExpressionAttributeValues: { ':now': new Date().toISOString() },
-        })
-      );
-      return {
-        ok: false,
-        method: 'STEP_UP_CODE',
-        errorMessage: 'Se alcanzó el límite de intentos del código Step-Up. Solicita uno nuevo.',
-      };
-    }
-
-    const valid = verifySecretCode(cleanCode, challenge.hash);
-    if (!valid) {
-      const nextAttempts = challenge.attempts + 1;
-      await ddb.send(
-        new UpdateCommand({
-          TableName: USER_PROFILE_TABLE,
-          Key: { userId: actor.userId },
-          UpdateExpression: 'SET #ch.attempts = :att, updatedAt = :now',
-          ExpressionAttributeNames: { '#ch': '_stepUpChallenge' },
-          ExpressionAttributeValues: {
-            ':att': nextAttempts,
-            ':now': new Date().toISOString(),
-          },
-        })
-      );
-      return {
-        ok: false,
-        method: 'STEP_UP_CODE',
-        errorMessage: `Código Step-Up incorrecto (intento ${nextAttempts} de ${STEP_UP_MAX_ATTEMPTS}).`,
-      };
-    }
-
-    try {
-      await ddb.send(
-        new UpdateCommand({
-          TableName: USER_PROFILE_TABLE,
-          Key: { userId: actor.userId },
-          UpdateExpression: 'REMOVE #ch SET updatedAt = :now',
-          ConditionExpression: '#ch.#h = :expectedHash',
-          ExpressionAttributeNames: { '#ch': '_stepUpChallenge', '#h': 'hash' },
-          ExpressionAttributeValues: {
-            ':expectedHash': challenge.hash,
-            ':now': new Date().toISOString(),
-          },
-        })
-      );
-    } catch (condErr) {
-      const errName = (condErr as { name?: string })?.name ?? '';
-      if (errName === 'ConditionalCheckFailedException') {
-        return {
-          ok: false,
-          method: 'STEP_UP_CODE',
-          errorMessage: 'Este código Step-Up ya fue utilizado. Solicita uno nuevo.',
-        };
-      }
-      throw condErr;
-    }
-
-    return { ok: true, method: 'SRP+TOTP+STEP_UP_OTP' };
-  }
-
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  if (actor.authTimeSeconds > 0 && nowSeconds - actor.authTimeSeconds <= maxFreshSeconds) {
-    return { ok: true, method: 'SRP+TOTP_FRESH' };
-  }
-
-  return {
-    ok: false,
-    method: 'STEP_UP_REQUIRED',
-    errorMessage:
-      'Se requiere verificación Step-Up para esta acción crítica. Solicita un código de 6 dígitos a tu correo institucional o vuelve a iniciar sesión con tu autenticador TOTP.',
-  };
-}
-
-/**
- * Envío híbrido de invitación / contraseña temporal:
- * 1) Intenta correo institucional en español vía Cloudflare Email Service.
- * 2) Si Cloudflare rechaza el envío, usa respaldo automático AWS Cognito (RESEND)
- *    pasando `Username: email` (requerido por Cognito cuando loginWith.email = true).
- */
 async function deliverTemporaryCredentialEmail(params: {
   email: string;
   fullName: string;
@@ -699,6 +528,9 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       'SET_USER_STATUS',
       'MFA_RESET',
       'SET_USER_PASSWORD',
+      'APPROVE_REPORT_REVISION',
+      'PUBLISH_REPORT_PORTAL',
+      'HIDE_REPORT_PORTAL',
     ];
     if (!allowedActions.includes(action)) {
       return {
@@ -748,6 +580,9 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       SET_USER_STATUS: 'Activación o suspensión de cuenta de usuario',
       MFA_RESET: 'Restablecimiento asistido de MFA TOTP',
       SET_USER_PASSWORD: 'Reenvío de invitación / restablecimiento de contraseña temporal',
+      APPROVE_REPORT_REVISION: 'Aprobación de revisión y clonación de informe validado',
+      PUBLISH_REPORT_PORTAL: 'Publicación oficial de informe en Portal Interno (Nivel 3)',
+      HIDE_REPORT_PORTAL: 'Ocultamiento de informe en Portal Interno (Nivel 3)',
     };
 
     const mailRes = await sendCloudflareEmail({
@@ -773,7 +608,7 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       actorEmail: actor.email,
       actorRole: actor.role,
       action: 'ADMIN_STEP_UP_CODE_REQUESTED',
-      targetResource: targetUserId ? `UserProfile:${targetUserId}` : 'USER_ADMIN',
+      targetResource: targetUserId ? `Resource:${targetUserId}` : 'USER_ADMIN',
       method: 'SRP+TOTP',
       outcome: mailRes.ok ? 'SUCCESS' : 'FAILED',
       ipAddress: actor.sourceIp,
@@ -872,9 +707,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     let authMethod = 'SRP+TOTP';
     if ((ELEVATED_ROLES as readonly string[]).includes(baseRole)) {
       const stepUp = await verifyStepUpAuth({
-        actor,
+        ddb,
+        userProfileTable: USER_PROFILE_TABLE,
+        actorUserId: actor.userId,
+        authTimeSeconds: actor.authTimeSeconds,
         action: 'CREATE_ELEVATED_USER',
-        targetUserId: '',
+        targetResourceId: '',
         stepUpCode,
         maxFreshSeconds: FRESH_AUTH_STANDARD_SECONDS,
       });
@@ -1123,9 +961,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     let authMethod = 'SRP+TOTP';
     if (needsStepUp) {
       const stepUp = await verifyStepUpAuth({
-        actor,
+        ddb,
+        userProfileTable: USER_PROFILE_TABLE,
+        actorUserId: actor.userId,
+        authTimeSeconds: actor.authTimeSeconds,
         action: 'UPDATE_USER',
-        targetUserId: target.userId,
+        targetResourceId: target.userId,
         stepUpCode,
         maxFreshSeconds: FRESH_AUTH_STANDARD_SECONDS,
       });
@@ -1358,9 +1199,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     }
 
     const stepUp = await verifyStepUpAuth({
-      actor,
+      ddb,
+      userProfileTable: USER_PROFILE_TABLE,
+      actorUserId: actor.userId,
+      authTimeSeconds: actor.authTimeSeconds,
       action: 'SET_USER_STATUS',
-      targetUserId: target.userId,
+      targetResourceId: target.userId,
       stepUpCode,
       maxFreshSeconds: FRESH_AUTH_STANDARD_SECONDS,
     });
@@ -1533,9 +1377,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     }
 
     const stepUp = await verifyStepUpAuth({
-      actor,
+      ddb,
+      userProfileTable: USER_PROFILE_TABLE,
+      actorUserId: actor.userId,
+      authTimeSeconds: actor.authTimeSeconds,
       action: 'MFA_RESET',
-      targetUserId: target.userId,
+      targetResourceId: target.userId,
       stepUpCode,
       maxFreshSeconds: FRESH_AUTH_MFA_RESET_SECONDS,
     });
@@ -1702,9 +1549,12 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     }
 
     const stepUp = await verifyStepUpAuth({
-      actor,
+      ddb,
+      userProfileTable: USER_PROFILE_TABLE,
+      actorUserId: actor.userId,
+      authTimeSeconds: actor.authTimeSeconds,
       action: 'SET_USER_PASSWORD',
-      targetUserId: target.userId,
+      targetResourceId: target.userId,
       stepUpCode,
       maxFreshSeconds: FRESH_AUTH_STANDARD_SECONDS,
     });
@@ -1726,7 +1576,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
     const temporaryPassword =
       customTempPassword.length > 0 ? customTempPassword : generateStrongTemporaryPassword();
 
-    // Fija la contraseña temporal en Cognito (estado FORCE_CHANGE_PASSWORD, válida 3 días)
     await cognito.send(
       new AdminSetUserPasswordCommand({
         UserPoolId: USER_POOL_ID,
@@ -1736,7 +1585,6 @@ export const handler = async (event: AmplifyDataFunctionEvent) => {
       })
     );
 
-    // Revoca sesiones activas previas por seguridad
     await cognito.send(
       new AdminUserGlobalSignOutCommand({
         UserPoolId: USER_POOL_ID,

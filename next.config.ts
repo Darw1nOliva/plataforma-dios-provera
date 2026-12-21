@@ -1,4 +1,4 @@
-
+import fs from 'node:fs';
 import type { NextConfig } from 'next';
 
 const isDev = process.env.NODE_ENV === 'development';
@@ -36,11 +36,17 @@ const ContentSecurityPolicy = [
   ...(isDev ? [] : ['upgrade-insecure-requests']),
 ].join('; ');
 
+const hasAmplifyOutputs = fs.existsSync('./amplify_outputs.json');
+
 const nextConfig: NextConfig = {
   poweredByHeader: false, // Oculta X-Powered-By: Next.js
-  outputFileTracingIncludes: {
-    '/**': ['./amplify_outputs.json'],
-  },
+  ...(hasAmplifyOutputs
+    ? {
+        outputFileTracingIncludes: {
+          '/**': ['./amplify_outputs.json'],
+        },
+      }
+    : {}),
   ...(isDev && devAllowedOrigins.length > 0
     ? { allowedDevOrigins: devAllowedOrigins }
     : {}),
@@ -58,6 +64,10 @@ const nextConfig: NextConfig = {
       {
         protocol: 'https',
         hostname: '**.amazonaws.com',
+      },
+      {
+        protocol: 'https',
+        hostname: 'raw.githubusercontent.com',
       },
     ],
   },

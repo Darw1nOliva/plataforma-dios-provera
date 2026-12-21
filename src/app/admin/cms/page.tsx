@@ -305,8 +305,7 @@ function CmsWorkspaceContent() {
           };
         })
       );
-
-      setNewsList(
+setNewsList(
         (newsRes.data ?? []).map((item): NewsEventRecord => ({
           id: item.id,
           title: item.title,
@@ -322,13 +321,13 @@ function CmsWorkspaceContent() {
           canvaUrl: item.canvaUrl ?? null,
           isPinned: Boolean(item.isPinned),
           status: item.status === 'ARCHIVED' ? 'ARCHIVED' : 'PUBLISHED',
-          authorUserId: item.authorUserId,
+          authorUserId: '',
           authorName: item.authorName,
           authorRole: item.authorRole,
           publishedAt: item.publishedAt,
         }))
       );
-
+      
       setDirectoryUsers(
         (usersRes.data ?? [])
           .filter((u) => u.status !== 'DISABLED')
