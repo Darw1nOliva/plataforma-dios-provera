@@ -133,7 +133,7 @@ backend.cmsAdmin.addEnvironment('STORED_FILE_TABLE', storedFileTable.tableName);
 backend.cmsAdmin.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
 
 // 8. Permisos mínimos estrictos para la Lambda file-manager (Administrador de Archivos)
-// Dirección única CDK: stack `data` -> stack `storage` (cero dependencias circulares)
+// Incluye acceso explícito a todos los índices secundarios globales (/index/*)
 const mediaBucket = backend.storage.resources.bucket;
 
 userProfileTable.grantReadData(backend.fileManager.resources.lambda);
@@ -141,6 +141,27 @@ fileFolderTable.grantReadWriteData(backend.fileManager.resources.lambda);
 storedFileTable.grantReadWriteData(backend.fileManager.resources.lambda);
 fileReferenceTable.grantReadWriteData(backend.fileManager.resources.lambda);
 auditLogTable.grantWriteData(backend.fileManager.resources.lambda);
+
+backend.fileManager.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    actions: [
+      'dynamodb:Query',
+      'dynamodb:Scan',
+      'dynamodb:GetItem',
+      'dynamodb:PutItem',
+      'dynamodb:UpdateItem',
+      'dynamodb:DeleteItem',
+    ],
+    resources: [
+      fileFolderTable.tableArn,
+      `${fileFolderTable.tableArn}/index/*`,
+      storedFileTable.tableArn,
+      `${storedFileTable.tableArn}/index/*`,
+      fileReferenceTable.tableArn,
+      `${fileReferenceTable.tableArn}/index/*`,
+    ],
+  })
+);
 
 mediaBucket.grantReadWrite(backend.fileManager.resources.lambda);
 mediaBucket.grantDelete(backend.fileManager.resources.lambda);

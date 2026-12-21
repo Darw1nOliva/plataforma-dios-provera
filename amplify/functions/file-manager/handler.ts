@@ -106,6 +106,14 @@ const VALID_MODULES = new Set([
   'CMS_OTHER',
 ]);
 
+const PUBLIC_PORTAL_MODULES = new Set([
+  'CMS_IDENTITY',
+  'CMS_LEADERSHIP',
+  'MINISTRY',
+  'EVENT',
+  'NEWS_NOTICE',
+]);
+
 interface AppSyncIdentity {
   sub?: string;
   username?: string;
@@ -402,12 +410,6 @@ function stripTrailingRasterPayload(buf: Buffer, format: 'jpeg' | 'png' | 'webp'
   return buf.subarray(0, totalExpected);
 }
 
-/**
- * Sanitizador estricto de SVG en servidor:
- * - Verifica raíz `<svg`.
- * - Bloquea o elimina etiquetas activas (`script`, `foreignObject`, `iframe`, `object`, `embed`, `applet`).
- * - Elimina atributos de eventos `on*`, esquemas `javascript:` / `vbscript:` / `data:text/html` y referencias externas.
- */
 function sanitizeSvgBuffer(buf: Buffer): Buffer {
   if (buf.length === 0 || buf.length > MAX_BYTES_SVG) {
     throw new Error('El archivo SVG excede el límite máximo permitido de 1 MB.');
@@ -421,12 +423,10 @@ function sanitizeSvgBuffer(buf: Buffer): Buffer {
     throw new Error('El archivo no tiene una estructura XML SVG válida.');
   }
 
-  // Bloqueo preventivo de entidades XML (XXE / Billion Laughs)
   if (/<!DOCTYPE|<!ENTITY/i.test(svgText)) {
     throw new Error('SVG rechazado por seguridad: declaraciones DOCTYPE/ENTITY no están permitidas.');
   }
 
-  // Eliminar etiquetas peligrosas con su contenido
   const forbiddenTags = ['script', 'foreignObject', 'iframe', 'object', 'embed', 'applet', 'meta', 'link'];
   for (const tag of forbiddenTags) {
     const pairRegex = new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi');
@@ -434,10 +434,8 @@ function sanitizeSvgBuffer(buf: Buffer): Buffer {
     svgText = svgText.replace(pairRegex, '').replace(selfRegex, '');
   }
 
-  // Eliminar manejadores de eventos inline on*="..." / on*='...'
   svgText = svgText.replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
 
-  // Neutralizar esquemas javascript:, vbscript:, data:text/html o URLs externas en href / xlink:href
   svgText = svgText.replace(
     /\s+(?:xlink:)?href\s*=\s*(?:"([^"]*)"|'([^']*)')/gi,
     (_match, dbl?: string, sgl?: string) => {
@@ -449,7 +447,6 @@ function sanitizeSvgBuffer(buf: Buffer): Buffer {
     }
   );
 
-  // Bloquear `javascript:` o `url(http...)` dentro de estilos inline
   if (/javascript\s*:|vbscript\s*:|expression\s*\(|url\s*\(\s*['"]?\s*https?:/i.test(svgText)) {
     throw new Error('SVG rechazado: contiene directivas ejecutables o recursos externos no permitidos.');
   }
@@ -539,7 +536,6 @@ async function sanitizeAndValidateFile(
     };
   }
 
-  // Imágenes rasterizadas: JPG, JPEG, WEBP, PNG
   const detected = detectRasterFormat(rawBuffer);
   if (!detected) {
     throw new Error('Firma binaria inválida: solo se aceptan imágenes auténticas JPG, JPEG, WEBP o PNG.');
@@ -863,7 +859,7 @@ export const handler = async (event: AppSyncEvent) => {
   }
 
   // ========================================================================
-  // 3. RENOMBRAR CARPETA (SOLO SA Y ADM)
+  // 3. RENOMBRAR CARPETA (SOLO SA Y ADM — CASCADA EN SUBCARPETAS Y ARCHIVOS)
   // ========================================================================
   if (fieldName === 'renameFileFolder') {
     if (!isCentralAdmin(actor)) {
@@ -885,10 +881,35 @@ export const handler = async (event: AppSyncEvent) => {
     }
 
     const slug = slugifySegment(name);
+    if (!slug) {
+      return { ok: false, message: 'El nombre de carpeta no es válido.' };
+    }
+
     const parentPrefix = folder.path.slice(0, folder.path.lastIndexOf('/'));
     const nextPath = parentPrefix ? `${parentPrefix}/${slug}` : `/${slug}`;
-    const now = new Date().toISOString();
+    const oldPath = folder.path;
 
+    if (nextPath !== oldPath) {
+      const dupRes = await ddb.send(
+        new QueryCommand({
+          TableName: FILE_FOLDER_TABLE,
+          IndexName: 'foldersByChurchPath',
+          KeyConditionExpression: 'churchId = :churchId AND #p = :path',
+          ExpressionAttributeNames: { '#p': 'path' },
+          ExpressionAttributeValues: {
+            ':churchId': actor.churchId,
+            ':path': nextPath,
+          },
+          Limit: 1,
+        })
+      );
+      const conflict = (dupRes.Items?.[0] as FileFolderRecord | undefined);
+      if (conflict && conflict.folderId !== folderId) {
+        return { ok: false, message: `Ya existe una carpeta en la ruta ${nextPath}.` };
+      }
+    }
+
+    const now = new Date().toISOString();
     await ddb.send(
       new UpdateCommand({
         TableName: FILE_FOLDER_TABLE,
@@ -904,6 +925,57 @@ export const handler = async (event: AppSyncEvent) => {
       })
     );
 
+    if (nextPath !== oldPath) {
+      const descendantsRes = await ddb.send(
+        new QueryCommand({
+          TableName: FILE_FOLDER_TABLE,
+          IndexName: 'foldersByChurchPath',
+          KeyConditionExpression: 'churchId = :churchId AND begins_with(#p, :prefix)',
+          ExpressionAttributeNames: { '#p': 'path' },
+          ExpressionAttributeValues: {
+            ':churchId': actor.churchId,
+            ':prefix': `${oldPath}/`,
+          },
+        })
+      );
+
+      for (const child of (descendantsRes.Items ?? []) as FileFolderRecord[]) {
+        const updatedChildPath = `${nextPath}${child.path.slice(oldPath.length)}`;
+        await ddb.send(
+          new UpdateCommand({
+            TableName: FILE_FOLDER_TABLE,
+            Key: { folderId: child.folderId },
+            UpdateExpression: 'SET #p = :path, updatedAt = :now',
+            ExpressionAttributeNames: { '#p': 'path' },
+            ExpressionAttributeValues: { ':path': updatedChildPath, ':now': now },
+          })
+        );
+      }
+
+      const filesRes = await ddb.send(
+        new QueryCommand({
+          TableName: STORED_FILE_TABLE,
+          IndexName: 'filesByChurchCreatedAt',
+          KeyConditionExpression: 'churchId = :churchId',
+          ExpressionAttributeValues: { ':churchId': actor.churchId },
+        })
+      );
+
+      for (const file of (filesRes.Items ?? []) as StoredFileRecord[]) {
+        if (file.folderPath === oldPath || file.folderPath.startsWith(`${oldPath}/`)) {
+          const updatedFileFolderPath = `${nextPath}${file.folderPath.slice(oldPath.length)}`;
+          await ddb.send(
+            new UpdateCommand({
+              TableName: STORED_FILE_TABLE,
+              Key: { fileId: file.fileId },
+              UpdateExpression: 'SET folderPath = :fp, updatedAt = :now',
+              ExpressionAttributeValues: { ':fp': updatedFileFolderPath, ':now': now },
+            })
+          );
+        }
+      }
+    }
+
     await writeAuditLog({
       actorUserId: actor.userId,
       actorEmail: actor.email,
@@ -912,7 +984,7 @@ export const handler = async (event: AppSyncEvent) => {
       targetResource: `FileFolder:${folderId}`,
       outcome: 'SUCCESS',
       ipAddress,
-      details: `${folder.path} -> ${nextPath}`,
+      details: `${oldPath} -> ${nextPath}`,
     });
 
     return {
@@ -1516,6 +1588,12 @@ export const handler = async (event: AppSyncEvent) => {
           ? 'public, max-age=31536000, immutable'
           : 'private, no-store, max-age=0';
 
+      const safeName = sanitizeContentDispositionFilename(file.originalName);
+      const contentDisposition =
+        file.category === 'CSV'
+          ? `attachment; filename="${safeName}"`
+          : `inline; filename="${safeName}"`;
+
       await s3.send(
         new CopyObjectCommand({
           Bucket: STORAGE_BUCKET_NAME,
@@ -1523,6 +1601,7 @@ export const handler = async (event: AppSyncEvent) => {
           Key: nextStorageKey,
           MetadataDirective: 'REPLACE',
           ContentType: file.mimeType,
+          ContentDisposition: contentDisposition,
           CacheControl: cacheControl,
           Metadata: {
             churchId: actor.churchId,
@@ -1846,6 +1925,13 @@ export const handler = async (event: AppSyncEvent) => {
       if (!file || file.churchId !== actor.churchId || file.status !== 'ACTIVE') {
         return { ok: false, message: 'El archivo seleccionado no existe o no está activo.' };
       }
+      if (PUBLIC_PORTAL_MODULES.has(moduleName) && file.visibility !== 'PUBLIC_PORTAL') {
+        return {
+          ok: false,
+          message:
+            'Este archivo tiene visibilidad PRIVADA. Cámbialo a «Portal Público» antes de asociarlo a una sección pública.',
+        };
+      }
     }
 
     for (const prev of previousRefs) {
@@ -1908,4 +1994,3 @@ export const handler = async (event: AppSyncEvent) => {
     message: `Operación de Administrador de Archivos no soportada: ${fieldName}`,
   };
 };
-

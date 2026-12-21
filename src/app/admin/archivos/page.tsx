@@ -1,4 +1,3 @@
-
 'use client';
 
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
