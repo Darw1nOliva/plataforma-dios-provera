@@ -13,6 +13,7 @@ import {
   Globe,
   Layers,
   Newspaper,
+  DollarSign,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { BASE_ROLE_META } from '@/lib/security/rbac';
@@ -30,6 +31,10 @@ export default function AdminDashboardPage() {
   const canViewUsers = session.permissions.canAccessUsersModule || isReadOnlyAuditor;
   const canManageFullCms = session.permissions.canManageCMS;
   const canManageNewsOnly = !canManageFullCms && session.permissions.canManageNews;
+  const canAccessFinanceModule =
+    session.permissions.canCreateFinanceDraft ||
+    session.permissions.canValidateOrPublishFinance ||
+    session.permissions.canViewAllDepartmentsFinance;
   const deptSlug = session.departmentId ? slugifyMinistry(session.departmentId) : null;
   const roleInfo = BASE_ROLE_META[session.baseRole];
 
@@ -115,8 +120,29 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Accesos rápidos a los módulos del Portal Público y CMS */}
+      {/* Accesos rápidos a los módulos del Portal Público, Gobernanza y CMS */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {canAccessFinanceModule && (
+          <ViewTransitionLink
+            href="/admin/finanzas"
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
+          >
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
+                <DollarSign className="w-5 h-5" />
+              </div>
+              <h2 className="font-serif text-2xl text-crema">Finanzas Departamentales</h2>
+              <p className="text-xs text-muted leading-relaxed">
+                Contabilidad departamental en moneda local o USD con flujo en 3 niveles (Borrador,
+                Validación Inmutable SHA-256 y Portal Interno Congregacional).
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
+              Abrir Finanzas (Módulo 3) <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </ViewTransitionLink>
+        )}
+
         {canManageFullCms && (
           <ViewTransitionLink
             href="/admin/cms"
@@ -219,7 +245,7 @@ export default function AdminDashboardPage() {
               <h2 className="font-serif text-2xl text-crema">Bitácora de Seguridad</h2>
               <p className="text-xs text-muted leading-relaxed">
                 Consulta eventos inmutables de autenticación, cambios de rol, publicaciones CMS y
-                reseteos MFA en hora oficial de Honduras.
+                reseteos MFA con sellado de tiempo institucional.
               </p>
             </div>
             <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">

@@ -20,6 +20,10 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
 import { OfficialReportHeader } from '@/components/shared/OfficialReportHeader';
 import { matchesUserDepartment, slugifyMinistry } from '@/lib/cms/defaults';
+import {
+  DepartmentalGovernancePolicy,
+  type GovernanceActorContext,
+} from '@/lib/governance/departmentalGovernancePolicy';
 import type {
   BoardMemberEntry,
   BoardTermStatus,
@@ -39,6 +43,7 @@ export default function MinistryDepartmentSubpage() {
   const [boardTerms, setBoardTerms] = useState<MinistryBoardTermRecord[]>([]);
   const [deptNews, setDeptNews] = useState<NewsEventRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadDepartmentWorkspace = useCallback(async () => {
     if (!session || !slug) {
@@ -47,6 +52,7 @@ export default function MinistryDepartmentSubpage() {
     }
 
     setLoading(true);
+    setLoadError(null);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const [minRes, termsRes, newsRes] = await Promise.all([
@@ -142,8 +148,8 @@ export default function MinistryDepartmentSubpage() {
         })
         .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
       setDeptNews(mappedNews);
-    } catch (err) {
-      console.error('[DEPT_SUBPAGE_LOAD_ERROR]', err);
+    } catch {
+      setLoadError('No se pudo cargar la información del departamento en este momento.');
     } finally {
       setLoading(false);
     }
@@ -168,6 +174,22 @@ export default function MinistryDepartmentSubpage() {
       <div className="max-w-7xl mx-auto px-4 py-14 text-center text-sm text-muted">
         Cargando espacio administrativo departamental...
       </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <section className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
+        <p className="eyebrow">Subpágina Departamental · Sección 2.4</p>
+        <p className="text-sm text-rose-300">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => void loadDepartmentWorkspace()}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-accent text-white text-xs font-semibold"
+        >
+          Reintentar carga
+        </button>
+      </section>
     );
   }
 
@@ -215,6 +237,21 @@ export default function MinistryDepartmentSubpage() {
     );
   }
 
+  const governanceActor: GovernanceActorContext = {
+    userId: session.userId,
+    fullName: session.fullName,
+    baseRole: session.baseRole,
+    departmentId: session.departmentId,
+    canFinance: session.capabilities.finance,
+    canActivities: session.capabilities.activities,
+    canGeneralTreasury: session.capabilities.generalTreasury,
+    status: 'ACTIVE',
+  };
+
+  const canAccessDeptFinance =
+    DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
+    (session.baseRole !== 'OP' || session.capabilities.finance);
+
   const activeBoard = boardTerms.find((t) => t.status === 'ACTIVE');
   const historicalBoards = boardTerms.filter((t) => t.status === 'HISTORICAL');
 
@@ -223,14 +260,11 @@ export default function MinistryDepartmentSubpage() {
       code: '✦ FIN',
       title: 'Borradores Financieros y Libro Departamental',
       icon: DollarSign,
-      enabled:
-        session.permissions.canCreateFinanceDraft ||
-        session.permissions.canValidateOrPublishFinance ||
-        session.permissions.canViewAllDepartmentsFinance,
+      enabled: canAccessDeptFinance,
       description:
-        'Espacio reservado para registro de ingresos/egresos por OP (✦ FIN) y validación mensual por LIDER (Segregación de Funciones).',
-      actionHref: null,
-      actionLabel: 'Módulo Financiero (Próxima Fase)',
+        'Libro contable departamental en moneda local o USD: registro de ingresos/egresos (✦ FIN), validación inmutable por Líder/ADM y publicación en Portal Interno.',
+      actionHref: `/admin/finanzas?dept=${encodeURIComponent(ministry.slug)}`,
+      actionLabel: 'Abrir Finanzas del Departamento',
     },
     {
       code: '✦ ACT',
@@ -241,7 +275,7 @@ export default function MinistryDepartmentSubpage() {
       description:
         'Espacio preparado para la elaboración y aprobación de informes congregacionales y actividades del departamento.',
       actionHref: null,
-      actionLabel: 'Módulo Actividades (Próxima Fase)',
+      actionLabel: 'Módulo Actividades (Fase 3)',
     },
     {
       code: '✦ MED',

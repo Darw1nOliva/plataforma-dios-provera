@@ -1,4 +1,3 @@
-
 'use client';
 
 import { useEffect, type ReactNode } from 'react';
@@ -11,6 +10,7 @@ import {
   Globe,
   Layers,
   FolderOpen,
+  DollarSign,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
@@ -48,6 +48,11 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     session.permissions.canManageNews ||
     session.permissions.canManageMinistries;
 
+  const canAccessFinanceModule =
+    session.permissions.canCreateFinanceDraft ||
+    session.permissions.canValidateOrPublishFinance ||
+    session.permissions.canViewAllDepartmentsFinance;
+
   const deptSlug = session.departmentId ? slugifyMinistry(session.departmentId) : null;
 
   const navItems: Array<{
@@ -81,6 +86,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       label: 'Mi Departamento',
       icon: Layers,
       visible: Boolean(deptSlug && (session.baseRole === 'LIDER' || session.baseRole === 'OP')),
+    },
+    {
+      href: '/admin/finanzas',
+      label: 'Finanzas',
+      icon: DollarSign,
+      visible: canAccessFinanceModule,
     },
     {
       href: '/admin/usuarios',
@@ -150,4 +161,3 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     </div>
   );
 }
-
