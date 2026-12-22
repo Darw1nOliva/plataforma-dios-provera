@@ -45,15 +45,18 @@ export const DepartmentalGovernancePolicy = {
   /** Acceso al Contenedor Departamental (Niveles 1 y 2) */
   canAccessDepartmentContainer(actor: GovernanceActorContext, departmentSlug: string): boolean {
     if (actor.status === 'DISABLED') return false;
-    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
+    // SA, ADM y AUD (solo lectura global) pueden consultar cualquier contenedor departamental
+    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM' || actor.baseRole === 'AUD') {
+      return true;
+    }
     // MIEM nunca accede a contenedores departamentales (solo Nivel 3)
     if (actor.baseRole === 'MIEM') return false;
     if (!isSameDepartment(actor, departmentSlug)) return false;
 
-    return actor.baseRole === 'LIDER' || actor.baseRole === 'OP' || actor.baseRole === 'AUD';
+    return actor.baseRole === 'LIDER' || actor.baseRole === 'OP';
   },
 
-  /** Crear o editar Borrador (Nivel 1: DRAFT / IN_REVIEW antes de validar) */
+  /** Crear o editar Borrador (Nivel 1: DRAFT antes de validar) */
   canEditDraft(
     actor: GovernanceActorContext,
     departmentSlug: string,
@@ -64,9 +67,19 @@ export const DepartmentalGovernancePolicy = {
     if (report && (report.governanceLevel === 'VALIDATED' || report.governanceLevel === 'PUBLISHED')) {
       return false;
     }
-    if (actor.baseRole === 'SA') return true;
+    if (actor.baseRole === 'SA') return !report || report.governanceLevel === 'DRAFT';
 
-    // OP autorizado en su departamento edita en DRAFT (o cuando LIDER/ADM devuelve observaciones)
+    // Módulo 4 (Actividades): ADM, LIDER (de su depto) y OP ✦ ACT pueden crear y editar borradores
+    if (domain === 'ACTIVITY') {
+      if (actor.baseRole === 'ADM') {
+        return !report || report.governanceLevel === 'DRAFT';
+      }
+      if (actor.baseRole === 'LIDER' && isSameDepartment(actor, departmentSlug)) {
+        return !report || report.governanceLevel === 'DRAFT';
+      }
+    }
+
+    // OP autorizado en su departamento edita en DRAFT (tanto en FINANCE como en ACTIVITY)
     if (
       actor.baseRole === 'OP' &&
       isSameDepartment(actor, departmentSlug) &&
@@ -77,7 +90,7 @@ export const DepartmentalGovernancePolicy = {
     return false;
   },
 
-  /** OP envía el borrador comprobado a revisión del LIDER (o ADM) */
+  /** Enviar el borrador comprobado a revisión del LIDER / ADM */
   canSendToReview(
     actor: GovernanceActorContext,
     report: GovernanceReportTarget,
@@ -86,6 +99,11 @@ export const DepartmentalGovernancePolicy = {
     if (actor.status === 'DISABLED') return false;
     if (report.governanceLevel !== 'DRAFT') return false;
     if (actor.baseRole === 'SA') return true;
+
+    if (domain === 'ACTIVITY') {
+      if (actor.baseRole === 'ADM') return true;
+      if (actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug)) return true;
+    }
 
     return (
       actor.baseRole === 'OP' &&
@@ -104,7 +122,7 @@ export const DepartmentalGovernancePolicy = {
     return actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug);
   },
 
-  /** Devolver informe en revisión a Borrador (DRAFT) para que el OP aplique ajustes */
+  /** Devolver informe en revisión a Borrador (DRAFT) para aplicar ajustes */
   canReturnToDraft(actor: GovernanceActorContext, report: GovernanceReportTarget): boolean {
     if (actor.status === 'DISABLED') return false;
     if (report.governanceLevel !== 'IN_REVIEW') return false;
@@ -113,8 +131,8 @@ export const DepartmentalGovernancePolicy = {
   },
 
   /**
-   * Validar hacia Nivel 2 (o Validar y Publicar por LIDER de ese depto. / ADM cuando actúa como respaldo).
-   * Nota: OP nunca valida ni publica; solo envía a revisión.
+   * Validar hacia Nivel 2 (o Validar y Publicar por LIDER de ese depto. / ADM / SA).
+   * Nota: OP y AUD nunca validan ni publican.
    */
   canValidateReport(actor: GovernanceActorContext, report: GovernanceReportTarget): boolean {
     if (actor.status === 'DISABLED') return false;
@@ -137,6 +155,11 @@ export const DepartmentalGovernancePolicy = {
       return false;
     }
     if (report.revisionRequestStatus === 'PENDING') return false;
+
+    if (domain === 'ACTIVITY' && (actor.baseRole === 'ADM' || actor.baseRole === 'SA')) {
+      return true;
+    }
+
     if (!isSameDepartment(actor, report.departmentSlug)) return false;
 
     if (actor.baseRole === 'LIDER') return true;
@@ -151,7 +174,7 @@ export const DepartmentalGovernancePolicy = {
     return actor.baseRole === 'ADM' || actor.baseRole === 'SA';
   },
 
-  /** Publicar u ocultar hacia/desde Nivel 3 (ADM / SA con Step-Up; LIDER en su propio depto.) */
+  /** Publicar u ocultar hacia/desde Nivel 3 (ADM / SA / LIDER en su propio depto. con Step-Up) */
   canPublishOrHideLevel3(actor: GovernanceActorContext, report: GovernanceReportTarget): boolean {
     if (actor.status === 'DISABLED') return false;
     if (!report.isLatestInGroup) return false;
@@ -165,10 +188,12 @@ export const DepartmentalGovernancePolicy = {
   /** Visibilidad del enlace amarillo «Ver versiones anteriores...» y consulta de historial */
   canViewPreviousVersions(actor: GovernanceActorContext, departmentSlug: string): boolean {
     if (actor.status === 'DISABLED') return false;
-    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
+    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM' || actor.baseRole === 'AUD') {
+      return true;
+    }
     if (actor.baseRole === 'MIEM') return false;
     if (!isSameDepartment(actor, departmentSlug)) return false;
 
-    return actor.baseRole === 'LIDER' || actor.baseRole === 'OP' || actor.baseRole === 'AUD';
+    return actor.baseRole === 'LIDER' || actor.baseRole === 'OP';
   },
 };

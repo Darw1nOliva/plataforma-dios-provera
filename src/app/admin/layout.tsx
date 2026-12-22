@@ -11,6 +11,7 @@ import {
   Layers,
   FolderOpen,
   DollarSign,
+  ClipboardList,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
@@ -92,6 +93,12 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
       label: 'Finanzas',
       icon: DollarSign,
       visible: canAccessFinanceModule,
+    },
+    {
+      href: '/admin/actividades',
+      label: 'Actividades',
+      icon: ClipboardList,
+      visible: session.permissions.canAccessActivitiesWorkspace,
     },
     {
       href: '/admin/usuarios',

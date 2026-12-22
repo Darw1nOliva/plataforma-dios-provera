@@ -14,6 +14,7 @@ import {
   Layers,
   Newspaper,
   DollarSign,
+  ClipboardList,
 } from 'lucide-react';
 import { useAuth } from '@/components/auth/AuthProvider';
 import { BASE_ROLE_META } from '@/lib/security/rbac';
@@ -35,6 +36,7 @@ export default function AdminDashboardPage() {
     session.permissions.canCreateFinanceDraft ||
     session.permissions.canValidateOrPublishFinance ||
     session.permissions.canViewAllDepartmentsFinance;
+  const canAccessActivitiesModule = session.permissions.canAccessActivitiesWorkspace;
   const deptSlug = session.departmentId ? slugifyMinistry(session.departmentId) : null;
   const roleInfo = BASE_ROLE_META[session.baseRole];
 
@@ -139,6 +141,27 @@ export default function AdminDashboardPage() {
             </div>
             <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
               Abrir Finanzas (Módulo 3) <ArrowRight className="w-3.5 h-3.5" />
+            </span>
+          </ViewTransitionLink>
+        )}
+
+        {canAccessActivitiesModule && (
+          <ViewTransitionLink
+            href="/admin/actividades"
+            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
+          >
+            <div className="space-y-2">
+              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
+                <ClipboardList className="w-5 h-5" />
+              </div>
+              <h2 className="font-serif text-2xl text-crema">Informes de Actividades</h2>
+              <p className="text-xs text-muted leading-relaxed">
+                Informes congregacionales en 9 secciones, matriz de frutos y permanencia, impresión
+                oficial Carta, portal publicado (Nivel 3) y consolidado global.
+              </p>
+            </div>
+            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
+              Abrir Actividades (Módulo 4) <ArrowRight className="w-3.5 h-3.5" />
             </span>
           </ViewTransitionLink>
         )}

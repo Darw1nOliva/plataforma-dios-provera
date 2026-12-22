@@ -252,6 +252,10 @@ export default function MinistryDepartmentSubpage() {
     DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
     (session.baseRole !== 'OP' || session.capabilities.finance);
 
+  const canAccessDeptActivities =
+    DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
+    (session.baseRole !== 'OP' || session.capabilities.activities);
+
   const activeBoard = boardTerms.find((t) => t.status === 'ACTIVE');
   const historicalBoards = boardTerms.filter((t) => t.status === 'HISTORICAL');
 
@@ -270,12 +274,11 @@ export default function MinistryDepartmentSubpage() {
       code: '✦ ACT',
       title: 'Informes de Actividades (9 Secciones)',
       icon: ClipboardList,
-      enabled:
-        session.permissions.canCreateActivity || session.permissions.canApproveActivity,
+      enabled: canAccessDeptActivities,
       description:
-        'Espacio preparado para la elaboración y aprobación de informes congregacionales y actividades del departamento.',
-      actionHref: null,
-      actionLabel: 'Módulo Actividades (Fase 3)',
+        'Informes de actividades en 9 secciones con matriz de frutos y permanencia, validación inmutable SHA-256, impresión oficial Carta y consolidado global.',
+      actionHref: `/admin/actividades?dept=${encodeURIComponent(ministry.slug)}`,
+      actionLabel: 'Abrir Actividades del Departamento',
     },
     {
       code: '✦ MED',

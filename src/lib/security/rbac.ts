@@ -13,31 +13,36 @@ export const BASE_ROLE_META: Record<
   ADM: {
     label: 'Administrador Institucional',
     shortLabel: 'ADM',
-    description: 'Pastor / Cuerpo Oficial: CMS, ministerios, proyectos, cierres globales y gestión de usuarios operativos.',
+    description:
+      'Pastor / Cuerpo Oficial: CMS, ministerios, proyectos, cierres globales y gestión de usuarios operativos.',
     requiresDepartment: false,
   },
   LIDER: {
     label: 'Líder de Ministerio',
     shortLabel: 'LIDER',
-    description: 'Revisa, comenta, valida y publica informes financieros y de actividades de su departamento, además de noticias.',
+    description:
+      'Revisa, comenta, valida y publica informes financieros y de actividades de su departamento, además de noticias.',
     requiresDepartment: true,
   },
   OP: {
     label: 'Operativo Departamental',
     shortLabel: 'OP',
-    description: 'Opera dentro de su departamento según capacidades transversales asignadas y envía borradores a revisión.',
+    description:
+      'Opera dentro de su departamento según capacidades transversales asignadas y envía borradores a revisión.',
     requiresDepartment: true,
   },
   AUD: {
     label: 'Auditor (Solo Lectura)',
     shortLabel: 'AUD',
-    description: 'Supervisión de solo lectura sobre perfiles, libros financieros, informes y bitácora de seguridad.',
+    description:
+      'Supervisión de solo lectura sobre perfiles, libros financieros, informes y bitácora de seguridad.',
     requiresDepartment: false,
   },
   MIEM: {
     label: 'Miembro Autorizado',
     shortLabel: 'MIEM',
-    description: 'Lectura de informes oficiales publicados en Nivel 3; sin acceso a borradores ni libros internos.',
+    description:
+      'Lectura de informes oficiales publicados en Nivel 3; sin acceso a borradores ni libros internos.',
     requiresDepartment: false,
   },
 };
@@ -50,9 +55,9 @@ export interface UserSecurityContext {
   departmentId?: string | null;
   departmentArchived?: boolean;
   capabilities: {
-    finance: boolean;         // ✦ FIN
-    activities: boolean;      // ✦ ACT
-    media: boolean;           // ✦ MED
+    finance: boolean; // ✦ FIN
+    activities: boolean; // ✦ ACT
+    media: boolean; // ✦ MED
     generalTreasury: boolean; // ✦ TES-G
   };
   isDiagnosticViewOnly?: boolean;
@@ -129,19 +134,24 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     canManageCMS: !isReadOnlyLock && (isSA || isADM),
     canManageMinistries: !isReadOnlyLock && (isSA || isADM),
     canManageProjects: !isReadOnlyLock && (isSA || isADM),
-    canManageNews: !isReadOnlyLock && (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
+    canManageNews:
+      !isReadOnlyLock && (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
     canManageCanva: !isReadOnlyLock && (isSA || isADM || (deptWritable && ctx.capabilities.media)),
 
     // Finanzas con Segregación de Funciones (SoD)
     canCreateFinanceDraft: deptWritable && isOP && ctx.capabilities.finance,
     canValidateOrPublishFinance: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canViewAllDepartmentsFinance: isSA || isADM || isAUD,
-    canViewDetailedFinanceLedger: isSA || isADM || isAUD || isLider || (isOP && ctx.capabilities.finance),
+    canViewDetailedFinanceLedger:
+      isSA || isADM || isAUD || isLider || (isOP && ctx.capabilities.finance),
     canManageDonationInbox: deptWritable && (isOP || isLider) && ctx.capabilities.generalTreasury,
 
-    // Informes de actividades (9 secciones)
-    canCreateActivity: deptWritable && (isLider || (isOP && ctx.capabilities.activities)),
-    canApproveActivity: !isReadOnlyLock && (isSA || isADM),
+    // Informes de actividades (9 secciones · ✦ ACT)
+    // SA, ADM, LIDER (de su depto) y OP ✦ ACT pueden crear/editar borradores; LIDER, ADM y SA validan/publican
+    canCreateActivity:
+      !isReadOnlyLock &&
+      (isSA || isADM || (deptWritable && (isLider || (isOP && ctx.capabilities.activities)))),
+    canApproveActivity: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
 
     // Soft-Delete / Archivado inmutable
     canArchiveRecords: !isReadOnlyLock && (isSA || isADM),
@@ -159,12 +169,15 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     canAccessFinanceWorkspace: true,
     canAccessActivitiesWorkspace: true,
     canSendFinanceToReview: deptWritable && isOP && ctx.capabilities.finance,
-    canSendActivityToReview: deptWritable && isOP && ctx.capabilities.activities,
+    canSendActivityToReview:
+      !isReadOnlyLock &&
+      (isSA || isADM || (deptWritable && (isLider || (isOP && ctx.capabilities.activities)))),
     canValidateOrPublishActivity: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canCommentDepartmentReports: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canRequestReportRevision:
-      deptWritable &&
-      (isLider || (isOP && (ctx.capabilities.finance || ctx.capabilities.activities))),
+      (!isReadOnlyLock && (isSA || isADM)) ||
+      (deptWritable &&
+        (isLider || (isOP && (ctx.capabilities.finance || ctx.capabilities.activities)))),
     canResolveReportRevision: !isReadOnlyLock && (isSA || isADM),
     canPublishReportsLevel3: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canViewAllDepartmentsActivities: isSA || isADM || isAUD,
@@ -173,4 +186,3 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     sessionTimeoutMinutes: isSA || isADM ? 15 : 30,
   };
 }
-

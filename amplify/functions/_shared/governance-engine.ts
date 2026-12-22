@@ -296,7 +296,12 @@ export async function handleSharedGovernanceLifecycle(params: {
   action: string;
   payload: Record<string, unknown>;
   buildHashInput: (report: Record<string, unknown>) => Record<string, unknown>;
+  onBeforeSendToReview?: (report: Record<string, unknown>) => void;
   onBeforeValidate?: (report: Record<string, unknown>) => void;
+  prepareValidatedSectionsJson?: (
+    report: Record<string, unknown>,
+    payload: Record<string, unknown>
+  ) => string | null;
 }): Promise<Record<string, unknown> | null> {
   const { env, actor, identity, action, payload } = params;
   const now = new Date().toISOString();
@@ -314,7 +319,7 @@ export async function handleSharedGovernanceLifecycle(params: {
     if (!DepartmentalGovernancePolicy.canCommentOrSuggest(actor, target)) {
       throw new GovernanceHttpError(403, 'No tiene permisos para agregar sugerencias a este informe.');
     }
-    const comment = String(payload.comment ?? '').trim();
+    const comment = String(payload.comment ?? '').trim().slice(0, 1500);
     if (comment.length < 3) {
       throw new GovernanceHttpError(400, 'La sugerencia debe contener al menos 3 caracteres.');
     }
@@ -366,11 +371,28 @@ export async function handleSharedGovernanceLifecycle(params: {
     if (!suggestion) {
       throw new GovernanceHttpError(404, 'Sugerencia no encontrada.');
     }
-    const departmentSlug = String(suggestion.departmentSlug ?? '');
-    if (!DepartmentalGovernancePolicy.canEditDraft(actor, departmentSlug, env.domain)) {
+
+    // SEC-01: Verificar pertenencia real del informe padre (churchId, departmentSlug y estado editable)
+    const parentReportId = String(suggestion.reportId ?? '');
+    const parentRes = await governanceDdb.send(
+      new GetCommand({ TableName: env.reportTable, Key: { id: parentReportId } })
+    );
+    const parentReport = parentRes.Item;
+    if (!parentReport || parentReport.churchId !== actor.churchId) {
+      throw new GovernanceHttpError(404, 'Informe asociado a la sugerencia no encontrado.');
+    }
+    const target = toReportTarget(parentReport);
+    if (
+      !DepartmentalGovernancePolicy.canEditDraft(
+        actor,
+        target.departmentSlug,
+        env.domain,
+        target
+      )
+    ) {
       throw new GovernanceHttpError(
         403,
-        'Solo el OP autorizado del departamento puede marcar sugerencias como atendidas.'
+        'No tiene autorización para marcar sugerencias como atendidas en este informe.'
       );
     }
 
@@ -400,7 +422,14 @@ export async function handleSharedGovernanceLifecycle(params: {
     }
     const target = toReportTarget(report);
     if (!DepartmentalGovernancePolicy.canSendToReview(actor, target, env.domain)) {
-      throw new GovernanceHttpError(403, 'Solo el OP autorizado de este departamento puede enviar a revisión.');
+      throw new GovernanceHttpError(
+        403,
+        'No tiene autorización para enviar este informe a revisión.'
+      );
+    }
+
+    if (params.onBeforeSendToReview) {
+      params.onBeforeSendToReview(report);
     }
 
     await governanceDdb.send(
@@ -505,7 +534,8 @@ export async function handleSharedGovernanceLifecycle(params: {
     }
 
     const alsoPublishLevel3 = action === 'VALIDATE_AND_PUBLISH';
-    if (alsoPublishLevel3 && (actor.baseRole === 'ADM' || actor.baseRole === 'SA')) {
+    // SEC-03: Step-Up MFA consistente para cualquier rol que publique directamente a Nivel 3
+    if (alsoPublishLevel3) {
       const stepUp = await verifyStepUpAuth({
         ddb: governanceDdb,
         userProfileTable: env.userProfileTable,
@@ -520,8 +550,32 @@ export async function handleSharedGovernanceLifecycle(params: {
       }
     }
 
-    const integrityHash = computeCanonicalSha256(params.buildHashInput(report));
+    const preparedSectionsJson = params.prepareValidatedSectionsJson
+      ? params.prepareValidatedSectionsJson(report, payload)
+      : null;
+
+    const reportForHash =
+      preparedSectionsJson !== null
+        ? { ...report, sectionsJson: preparedSectionsJson }
+        : report;
+
+    const integrityHash = computeCanonicalSha256(params.buildHashInput(reportForHash));
     const targetLevel = alsoPublishLevel3 ? 'PUBLISHED' : 'VALIDATED';
+
+    const sectionsClause = preparedSectionsJson !== null ? ', sectionsJson = :secJson' : '';
+    const expressionValues: Record<string, unknown> = {
+      ':draft': 'DRAFT',
+      ':inReview': 'IN_REVIEW',
+      ':targetLvl': targetLevel,
+      ':hash': integrityHash,
+      ':uid': actor.userId,
+      ':uname': actor.fullName,
+      ':urole': actor.baseRole,
+      ':now': now,
+    };
+    if (preparedSectionsJson !== null) {
+      expressionValues[':secJson'] = preparedSectionsJson;
+    }
 
     await governanceDdb.send(
       new UpdateCommand({
@@ -539,7 +593,7 @@ export async function handleSharedGovernanceLifecycle(params: {
                 publishedByUserId = :uid,
                 publishedByName = :uname,
                 publishedAt = :now,
-                updatedAt = :now
+                updatedAt = :now${sectionsClause}
           `
           : `
             SET governanceLevel = :targetLvl,
@@ -548,18 +602,9 @@ export async function handleSharedGovernanceLifecycle(params: {
                 validatedByName = :uname,
                 validatedByRole = :urole,
                 validatedAt = :now,
-                updatedAt = :now
+                updatedAt = :now${sectionsClause}
           `,
-        ExpressionAttributeValues: {
-          ':draft': 'DRAFT',
-          ':inReview': 'IN_REVIEW',
-          ':targetLvl': targetLevel,
-          ':hash': integrityHash,
-          ':uid': actor.userId,
-          ':uname': actor.fullName,
-          ':urole': actor.baseRole,
-          ':now': now,
-        },
+        ExpressionAttributeValues: expressionValues,
       })
     );
 
@@ -591,7 +636,7 @@ export async function handleSharedGovernanceLifecycle(params: {
     if (!DepartmentalGovernancePolicy.canRequestRevision(actor, target, env.domain)) {
       throw new GovernanceHttpError(403, 'No puede solicitar revisión por error para este informe.');
     }
-    const reason = String(payload.reason ?? '').trim();
+    const reason = String(payload.reason ?? '').trim().slice(0, 1500);
     if (reason.length < 10) {
       throw new GovernanceHttpError(400, 'Debe detallar el motivo del error (mínimo 10 caracteres).');
     }
@@ -648,7 +693,7 @@ export async function handleSharedGovernanceLifecycle(params: {
     }
 
     const approved = Boolean(payload.approved);
-    const reviewNote = String(payload.reviewNote ?? '').trim();
+    const reviewNote = String(payload.reviewNote ?? '').trim().slice(0, 1500);
     const currentVersion = Number(report.versionNumber ?? 1);
     const reportGroupId = String(report.reportGroupId ?? '');
 
@@ -849,6 +894,7 @@ export async function handleSharedGovernanceQuery(params: {
   action: string;
   queryParams: Record<string, unknown>;
   churchGovernanceIndex: string;
+  sanitizePublishedItemExtra?: (item: Record<string, unknown>) => Record<string, unknown>;
 }): Promise<Record<string, unknown> | null> {
   const { env, actor, action, queryParams } = params;
 
@@ -856,9 +902,29 @@ export async function handleSharedGovernanceQuery(params: {
     const departmentSlug = normalizeDepartmentSlug(
       typeof queryParams.departmentSlug === 'string' ? queryParams.departmentSlug : ''
     );
+    const reportId = String(queryParams.reportId ?? '').trim();
+    if (!departmentSlug || !reportId) {
+      throw new GovernanceHttpError(400, 'departmentSlug y reportId son obligatorios.');
+    }
+
     if (!DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, departmentSlug)) {
       throw new GovernanceHttpError(403, 'Sin acceso a este contenedor departamental.');
     }
+
+    // SEC-01: Cargar registro padre en servidor y validar churchId + departmentSlug reales (anti-IDOR)
+    const reportRes = await governanceDdb.send(
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
+    );
+    const report = reportRes.Item;
+    if (
+      !report ||
+      report.churchId !== actor.churchId ||
+      normalizeDepartmentSlug(String(report.departmentSlug ?? '')) !== departmentSlug
+    ) {
+      throw new GovernanceHttpError(403, 'Informe no pertenece a este departamento o iglesia.');
+    }
+
+    const authoritativeGroupId = String(report.reportGroupId ?? '');
 
     const [sugRes, audRes] = await Promise.all([
       governanceDdb.send(
@@ -866,7 +932,7 @@ export async function handleSharedGovernanceQuery(params: {
           TableName: env.suggestionTable,
           IndexName: 'suggestionsByReport',
           KeyConditionExpression: 'reportId = :rid',
-          ExpressionAttributeValues: { ':rid': String(queryParams.reportId ?? '') },
+          ExpressionAttributeValues: { ':rid': String(report.id) },
         })
       ),
       governanceDdb.send(
@@ -874,7 +940,7 @@ export async function handleSharedGovernanceQuery(params: {
           TableName: env.auditEventTable,
           IndexName: 'auditByReportGroup',
           KeyConditionExpression: 'reportGroupId = :gid',
-          ExpressionAttributeValues: { ':gid': String(queryParams.reportGroupId ?? '') },
+          ExpressionAttributeValues: { ':gid': authoritativeGroupId },
           ScanIndexForward: false,
         })
       ),
@@ -939,7 +1005,12 @@ export async function handleSharedGovernanceQuery(params: {
 
     const sanitized = (res.Items ?? [])
       .filter((item) => item.isLatestInGroup === true)
-      .map((item) => sanitizePublishedItem(item));
+      .map((item) => {
+        const baseClean = sanitizePublishedItem(item);
+        return params.sanitizePublishedItemExtra
+          ? params.sanitizePublishedItemExtra(baseClean)
+          : baseClean;
+      });
 
     return { items: sanitized };
   }
