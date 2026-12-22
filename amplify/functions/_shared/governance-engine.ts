@@ -15,6 +15,9 @@ import {
   normalizeDepartmentSlug,
   type GovernanceActorContext,
   type GovernanceDomain,
+  type GovernanceReportTarget,
+  type ReportGovernanceLevel,
+  type ReportRevisionStatus,
 } from '../../../src/lib/governance/departmentalGovernancePolicy';
 
 export const governanceDdb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -27,6 +30,24 @@ export interface GovernanceRuntimeEnv {
   userProfileTable: string;
   securityAuditTable: string;
   fileReferenceTable?: string;
+}
+
+export interface AppSyncLambdaEvent {
+  info?: {
+    fieldName?: string;
+  };
+  arguments?: {
+    action?: string;
+    paramsJson?: string | null;
+    payloadJson?: string | null;
+  };
+  identity?: {
+    sub?: string;
+    claims?: Record<string, unknown>;
+  };
+  request?: {
+    headers?: Record<string, string | undefined>;
+  };
 }
 
 export class GovernanceHttpError extends Error {
@@ -46,9 +67,43 @@ export interface EventIdentity {
   groups: string[];
 }
 
-export function extractEventIdentity(event: any): EventIdentity {
-  const claims = event?.identity?.claims ?? {};
-  const sub = String(event?.identity?.sub ?? claims.sub ?? '').trim();
+export function parseJsonObject(raw?: string | null): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
+export function toReportTarget(item: Record<string, unknown>): GovernanceReportTarget {
+  const rawLevel = String(item.governanceLevel ?? 'DRAFT');
+  const governanceLevel: ReportGovernanceLevel =
+    rawLevel === 'IN_REVIEW' || rawLevel === 'VALIDATED' || rawLevel === 'PUBLISHED'
+      ? rawLevel
+      : 'DRAFT';
+
+  const rawRev = String(item.revisionRequestStatus ?? 'NONE');
+  const revisionRequestStatus: ReportRevisionStatus =
+    rawRev === 'PENDING' || rawRev === 'APPROVED' || rawRev === 'REJECTED'
+      ? rawRev
+      : 'NONE';
+
+  return {
+    departmentSlug: String(item.departmentSlug ?? ''),
+    governanceLevel,
+    revisionRequestStatus,
+    isLatestInGroup: Boolean(item.isLatestInGroup),
+  };
+}
+
+export function extractEventIdentity(event: AppSyncLambdaEvent): EventIdentity {
+  const claims = event.identity?.claims ?? {};
+  const sub = String(event.identity?.sub ?? claims.sub ?? '').trim();
   if (!sub) {
     throw new GovernanceHttpError(401, 'Sesión no autenticada.');
   }
@@ -59,11 +114,14 @@ export function extractEventIdentity(event: any): EventIdentity {
       ? rawGroups.split(',').map((g) => g.trim())
       : [];
 
+  const forwarded = event.request?.headers?.['x-forwarded-for'];
+  const sourceIp = typeof forwarded === 'string' ? forwarded.split(',')[0]?.trim() : undefined;
+
   return {
     sub,
     email: typeof claims.email === 'string' ? claims.email.toLowerCase() : undefined,
     authTimeSeconds: Number(claims.auth_time ?? 0),
-    sourceIp: event?.request?.headers?.['x-forwarded-for']?.split(',')[0]?.trim(),
+    sourceIp,
     groups,
   };
 }
@@ -214,27 +272,46 @@ export async function syncProtectedFileReferences(params: {
   }
 }
 
+const INTERNAL_REVISION_KEYS = new Set([
+  'revisionReason',
+  'revisionReviewNote',
+  'revisionRequestedByUserId',
+  'revisionReviewedByUserId',
+]);
+
+function sanitizePublishedItem(item: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(item)) {
+    if (!INTERNAL_REVISION_KEYS.has(key)) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
+
 export async function handleSharedGovernanceLifecycle(params: {
   env: GovernanceRuntimeEnv;
   actor: GovernanceActorContext & { churchId: string; email: string };
   identity: EventIdentity;
   action: string;
-  payload: Record<string, any>;
-  buildHashInput: (report: Record<string, any>) => Record<string, unknown>;
-  onBeforeValidate?: (report: Record<string, any>) => void;
+  payload: Record<string, unknown>;
+  buildHashInput: (report: Record<string, unknown>) => Record<string, unknown>;
+  onBeforeValidate?: (report: Record<string, unknown>) => void;
 }): Promise<Record<string, unknown> | null> {
   const { env, actor, identity, action, payload } = params;
   const now = new Date().toISOString();
 
   if (action === 'ADD_SUGGESTION') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canCommentOrSuggest(actor, report as any)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canCommentOrSuggest(actor, target)) {
       throw new GovernanceHttpError(403, 'No tiene permisos para agregar sugerencias a este informe.');
     }
     const comment = String(payload.comment ?? '').trim();
@@ -243,15 +320,18 @@ export async function handleSharedGovernanceLifecycle(params: {
     }
 
     const suggestionId = crypto.randomUUID();
+    const reportGroupId = String(report.reportGroupId ?? '');
+    const versionNumber = Number(report.versionNumber ?? 1);
+
     await governanceDdb.send(
       new PutCommand({
         TableName: env.suggestionTable,
         Item: {
           id: suggestionId,
-          reportId: report.id,
+          reportId: String(report.id),
           reportType: env.domain,
-          reportGroupId: report.reportGroupId,
-          departmentSlug: report.departmentSlug,
+          reportGroupId,
+          departmentSlug: target.departmentSlug,
           authorUserId: actor.userId,
           authorName: actor.fullName,
           authorRole: actor.baseRole,
@@ -266,10 +346,10 @@ export async function handleSharedGovernanceLifecycle(params: {
       env,
       actor,
       identity,
-      reportId: report.id,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
-      versionNumber: report.versionNumber,
+      reportId: String(report.id),
+      reportGroupId,
+      departmentSlug: target.departmentSlug,
+      versionNumber,
       action: 'SUGGESTION_ADDED',
       details: `Sugerencia registrada por ${actor.fullName} (${actor.baseRole}).`,
     });
@@ -277,22 +357,27 @@ export async function handleSharedGovernanceLifecycle(params: {
     return { suggestionId };
   }
 
-if (action === 'RESOLVE_SUGGESTION') {
+  if (action === 'RESOLVE_SUGGESTION') {
+    const suggestionId = String(payload.suggestionId ?? '');
     const sugRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.suggestionTable, Key: { id: payload.suggestionId } })
+      new GetCommand({ TableName: env.suggestionTable, Key: { id: suggestionId } })
     );
     const suggestion = sugRes.Item;
     if (!suggestion) {
       throw new GovernanceHttpError(404, 'Sugerencia no encontrada.');
     }
-    if (!DepartmentalGovernancePolicy.canEditDraft(actor, suggestion.departmentSlug, env.domain)) {
-      throw new GovernanceHttpError(403, 'Solo el OP autorizado del departamento puede marcar sugerencias como atendidas.');
+    const departmentSlug = String(suggestion.departmentSlug ?? '');
+    if (!DepartmentalGovernancePolicy.canEditDraft(actor, departmentSlug, env.domain)) {
+      throw new GovernanceHttpError(
+        403,
+        'Solo el OP autorizado del departamento puede marcar sugerencias como atendidas.'
+      );
     }
 
     await governanceDdb.send(
       new UpdateCommand({
         TableName: env.suggestionTable,
-        Key: { id: suggestion.id },
+        Key: { id: String(suggestion.id) },
         UpdateExpression: 'SET resolved = :t, resolvedByName = :by, resolvedAt = :now',
         ExpressionAttributeValues: {
           ':t': true,
@@ -301,25 +386,27 @@ if (action === 'RESOLVE_SUGGESTION') {
         },
       })
     );
-    return { suggestionId: suggestion.id, resolved: true };
+    return { suggestionId: String(suggestion.id), resolved: true };
   }
 
   if (action === 'SEND_TO_REVIEW') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canSendToReview(actor, report as any, env.domain)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canSendToReview(actor, target, env.domain)) {
       throw new GovernanceHttpError(403, 'Solo el OP autorizado de este departamento puede enviar a revisión.');
     }
 
     await governanceDdb.send(
       new UpdateCommand({
         TableName: env.reportTable,
-        Key: { id: report.id },
+        Key: { id: String(report.id) },
         ConditionExpression: 'governanceLevel = :draft',
         UpdateExpression: `
           SET governanceLevel = :inReview,
@@ -342,33 +429,35 @@ if (action === 'RESOLVE_SUGGESTION') {
       env,
       actor,
       identity,
-      reportId: report.id,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
-      versionNumber: report.versionNumber,
+      reportId: String(report.id),
+      reportGroupId: String(report.reportGroupId ?? ''),
+      departmentSlug: target.departmentSlug,
+      versionNumber: Number(report.versionNumber ?? 1),
       action: 'SENT_TO_REVIEW',
       details: `Enviado a revisión del Líder/Administración por ${actor.fullName}.`,
     });
 
-    return { reportId: report.id, governanceLevel: 'IN_REVIEW' };
+    return { reportId: String(report.id), governanceLevel: 'IN_REVIEW' };
   }
 
   if (action === 'RETURN_TO_DRAFT') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canReturnToDraft(actor, report as any)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canReturnToDraft(actor, target)) {
       throw new GovernanceHttpError(403, 'No tiene permisos para devolver este informe a borrador.');
     }
 
     await governanceDdb.send(
       new UpdateCommand({
         TableName: env.reportTable,
-        Key: { id: report.id },
+        Key: { id: String(report.id) },
         ConditionExpression: 'governanceLevel = :inReview',
         UpdateExpression: 'SET governanceLevel = :draft, updatedAt = :now',
         ExpressionAttributeValues: {
@@ -383,26 +472,28 @@ if (action === 'RESOLVE_SUGGESTION') {
       env,
       actor,
       identity,
-      reportId: report.id,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
-      versionNumber: report.versionNumber,
+      reportId: String(report.id),
+      reportGroupId: String(report.reportGroupId ?? ''),
+      departmentSlug: target.departmentSlug,
+      versionNumber: Number(report.versionNumber ?? 1),
       action: 'RETURNED_TO_DRAFT',
       details: `Devuelto a borrador con observaciones por ${actor.fullName} (${actor.baseRole}).`,
     });
 
-    return { reportId: report.id, governanceLevel: 'DRAFT' };
+    return { reportId: String(report.id), governanceLevel: 'DRAFT' };
   }
 
   if (action === 'VALIDATE_AND_PUBLISH' || action === 'VALIDATE_L2') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canValidateReport(actor, report as any)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canValidateReport(actor, target)) {
       throw new GovernanceHttpError(
         403,
         'Solo el Líder del departamento o Administración (ADM/SA) puede validar y publicar.'
@@ -413,7 +504,6 @@ if (action === 'RESOLVE_SUGGESTION') {
       params.onBeforeValidate(report);
     }
 
-    // ADM y SA exigen Step-Up cuando publican directamente en Nivel 3
     const alsoPublishLevel3 = action === 'VALIDATE_AND_PUBLISH';
     if (alsoPublishLevel3 && (actor.baseRole === 'ADM' || actor.baseRole === 'SA')) {
       const stepUp = await verifyStepUpAuth({
@@ -421,9 +511,9 @@ if (action === 'RESOLVE_SUGGESTION') {
         userProfileTable: env.userProfileTable,
         actorUserId: actor.userId,
         authTimeSeconds: identity.authTimeSeconds,
-        action: 'PUBLISH_REPORT_L3',
-        targetResourceId: report.id,
-        stepUpCode: payload.stepUpCode,
+        action: 'PUBLISH_REPORT_PORTAL',
+        targetResourceId: String(report.id),
+        stepUpCode: typeof payload.stepUpCode === 'string' ? payload.stepUpCode : undefined,
       });
       if (!stepUp.ok) {
         throw new GovernanceHttpError(401, stepUp.errorMessage ?? 'Verificación Step-Up requerida.');
@@ -436,7 +526,7 @@ if (action === 'RESOLVE_SUGGESTION') {
     await governanceDdb.send(
       new UpdateCommand({
         TableName: env.reportTable,
-        Key: { id: report.id },
+        Key: { id: String(report.id) },
         ConditionExpression: 'governanceLevel = :draft OR governanceLevel = :inReview',
         UpdateExpression: alsoPublishLevel3
           ? `
@@ -477,26 +567,28 @@ if (action === 'RESOLVE_SUGGESTION') {
       env,
       actor,
       identity,
-      reportId: report.id,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
-      versionNumber: report.versionNumber,
+      reportId: String(report.id),
+      reportGroupId: String(report.reportGroupId ?? ''),
+      departmentSlug: target.departmentSlug,
+      versionNumber: Number(report.versionNumber ?? 1),
       action: targetLevel,
       details: `Informe congelado en ${targetLevel} por ${actor.fullName} (${actor.baseRole}). SHA-256: ${integrityHash.slice(0, 16)}...`,
     });
 
-    return { reportId: report.id, governanceLevel: targetLevel, integrityHash };
+    return { reportId: String(report.id), governanceLevel: targetLevel, integrityHash };
   }
 
   if (action === 'REQUEST_REVISION') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canRequestRevision(actor, report as any, env.domain)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canRequestRevision(actor, target, env.domain)) {
       throw new GovernanceHttpError(403, 'No puede solicitar revisión por error para este informe.');
     }
     const reason = String(payload.reason ?? '').trim();
@@ -507,7 +599,7 @@ if (action === 'RESOLVE_SUGGESTION') {
     await governanceDdb.send(
       new UpdateCommand({
         TableName: env.reportTable,
-        Key: { id: report.id },
+        Key: { id: String(report.id) },
         UpdateExpression: `
           SET revisionRequestStatus = :pending,
               revisionRequestedByUserId = :uid,
@@ -530,37 +622,41 @@ if (action === 'RESOLVE_SUGGESTION') {
       env,
       actor,
       identity,
-      reportId: report.id,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
-      versionNumber: report.versionNumber,
+      reportId: String(report.id),
+      reportGroupId: String(report.reportGroupId ?? ''),
+      departmentSlug: target.departmentSlug,
+      versionNumber: Number(report.versionNumber ?? 1),
       action: 'REVISION_REQUESTED',
       details: `Solicitud de revisión por error: ${reason}`,
     });
 
-    return { reportId: report.id, revisionRequestStatus: 'PENDING' };
+    return { reportId: String(report.id), revisionRequestStatus: 'PENDING' };
   }
 
   if (action === 'RESOLVE_REVISION') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canResolveRevision(actor, report as any)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canResolveRevision(actor, target)) {
       throw new GovernanceHttpError(403, 'Solo ADM o SA pueden aprobar o rechazar revisiones.');
     }
 
     const approved = Boolean(payload.approved);
     const reviewNote = String(payload.reviewNote ?? '').trim();
+    const currentVersion = Number(report.versionNumber ?? 1);
+    const reportGroupId = String(report.reportGroupId ?? '');
 
     if (!approved) {
       await governanceDdb.send(
         new UpdateCommand({
           TableName: env.reportTable,
-          Key: { id: report.id },
+          Key: { id: String(report.id) },
           UpdateExpression: `
             SET revisionRequestStatus = :rejected,
                 revisionReviewedByUserId = :uid,
@@ -583,10 +679,10 @@ if (action === 'RESOLVE_SUGGESTION') {
         env,
         actor,
         identity,
-        reportId: report.id,
-        reportGroupId: report.reportGroupId,
-        departmentSlug: report.departmentSlug,
-        versionNumber: report.versionNumber,
+        reportId: String(report.id),
+        reportGroupId,
+        departmentSlug: target.departmentSlug,
+        versionNumber: currentVersion,
         action: 'REVISION_REJECTED',
         details: `Revisión rechazada por ${actor.fullName}: ${reviewNote}`,
       });
@@ -594,17 +690,16 @@ if (action === 'RESOLVE_SUGGESTION') {
       return { approved: false };
     }
 
-    // Clonación transaccional: conserva vN congelado y crea v(N+1) completo en DRAFT
     const nextVersionId = crypto.randomUUID();
-    const nextVersionNumber = Number(report.versionNumber) + 1;
+    const nextVersionNumber = currentVersion + 1;
     const baseCode = String(report.reportCode ?? '').replace(/-V\d+$/i, '');
 
-    const clonedDraft = {
+    const clonedDraft: Record<string, unknown> = {
       ...report,
       id: nextVersionId,
       reportCode: `${baseCode}-V${nextVersionNumber}`,
       versionNumber: nextVersionNumber,
-      previousVersionId: report.id,
+      previousVersionId: String(report.id),
       isLatestInGroup: true,
       governanceLevel: 'DRAFT',
       integrityHash: null,
@@ -637,7 +732,7 @@ if (action === 'RESOLVE_SUGGESTION') {
           {
             Update: {
               TableName: env.reportTable,
-              Key: { id: report.id },
+              Key: { id: String(report.id) },
               ConditionExpression: 'revisionRequestStatus = :pending',
               UpdateExpression: `
                 SET isLatestInGroup = :falseVal,
@@ -674,48 +769,51 @@ if (action === 'RESOLVE_SUGGESTION') {
       actor,
       identity,
       reportId: nextVersionId,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
+      reportGroupId,
+      departmentSlug: target.departmentSlug,
       versionNumber: nextVersionNumber,
       action: 'REVISION_APPROVED_CLONED',
-      details: `v${report.versionNumber} congelada; creada copia v${nextVersionNumber} en Borrador por ${actor.fullName}.`,
+      details: `v${currentVersion} congelada; creada copia v${nextVersionNumber} en Borrador por ${actor.fullName}.`,
     });
 
     return { approved: true, newDraftId: nextVersionId, versionNumber: nextVersionNumber };
   }
 
   if (action === 'TOGGLE_PUBLISH_L3') {
+    const reportId = String(payload.reportId ?? '');
     const reportRes = await governanceDdb.send(
-      new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+      new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
     );
     const report = reportRes.Item;
     if (!report || report.churchId !== actor.churchId) {
       throw new GovernanceHttpError(404, 'Informe no encontrado.');
     }
-    if (!DepartmentalGovernancePolicy.canPublishOrHideLevel3(actor, report as any)) {
+    const target = toReportTarget(report);
+    if (!DepartmentalGovernancePolicy.canPublishOrHideLevel3(actor, target)) {
       throw new GovernanceHttpError(403, 'No tiene permisos para publicar u ocultar este informe.');
     }
 
+    const publish = Boolean(payload.publish);
+    const stepUpAction = publish ? 'PUBLISH_REPORT_PORTAL' : 'HIDE_REPORT_PORTAL';
     const stepUp = await verifyStepUpAuth({
       ddb: governanceDdb,
       userProfileTable: env.userProfileTable,
       actorUserId: actor.userId,
       authTimeSeconds: identity.authTimeSeconds,
-      action: 'PUBLISH_REPORT_L3',
-      targetResourceId: report.id,
-      stepUpCode: payload.stepUpCode,
+      action: stepUpAction,
+      targetResourceId: String(report.id),
+      stepUpCode: typeof payload.stepUpCode === 'string' ? payload.stepUpCode : undefined,
     });
     if (!stepUp.ok) {
       throw new GovernanceHttpError(401, stepUp.errorMessage ?? 'Verificación Step-Up requerida.');
     }
 
-    const publish = Boolean(payload.publish);
     const targetLevel = publish ? 'PUBLISHED' : 'VALIDATED';
 
     await governanceDdb.send(
       new UpdateCommand({
         TableName: env.reportTable,
-        Key: { id: report.id },
+        Key: { id: String(report.id) },
         UpdateExpression: publish
           ? 'SET governanceLevel = :lvl, publishedByUserId = :uid, publishedByName = :uname, publishedAt = :now, updatedAt = :now'
           : 'SET governanceLevel = :lvl, updatedAt = :now REMOVE publishedByUserId, publishedByName, publishedAt',
@@ -729,17 +827,17 @@ if (action === 'RESOLVE_SUGGESTION') {
       env,
       actor,
       identity,
-      reportId: report.id,
-      reportGroupId: report.reportGroupId,
-      departmentSlug: report.departmentSlug,
-      versionNumber: report.versionNumber,
+      reportId: String(report.id),
+      reportGroupId: String(report.reportGroupId ?? ''),
+      departmentSlug: target.departmentSlug,
+      versionNumber: Number(report.versionNumber ?? 1),
       action: publish ? 'PUBLISHED_L3' : 'UNPUBLISHED_L3',
       details: publish
         ? `Publicado en Portal Interno (Nivel 3) por ${actor.fullName} (${stepUp.method}).`
         : `Ocultado de Portal Interno (regresado a Nivel 2) por ${actor.fullName} (${stepUp.method}).`,
     });
 
-    return { reportId: report.id, governanceLevel: targetLevel };
+    return { reportId: String(report.id), governanceLevel: targetLevel };
   }
 
   return null;
@@ -749,13 +847,15 @@ export async function handleSharedGovernanceQuery(params: {
   env: GovernanceRuntimeEnv;
   actor: GovernanceActorContext & { churchId: string };
   action: string;
-  queryParams: Record<string, any>;
+  queryParams: Record<string, unknown>;
   churchGovernanceIndex: string;
 }): Promise<Record<string, unknown> | null> {
   const { env, actor, action, queryParams } = params;
 
   if (action === 'LIST_SUGGESTIONS_AND_AUDIT') {
-    const departmentSlug = normalizeDepartmentSlug(queryParams.departmentSlug);
+    const departmentSlug = normalizeDepartmentSlug(
+      typeof queryParams.departmentSlug === 'string' ? queryParams.departmentSlug : ''
+    );
     if (!DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, departmentSlug)) {
       throw new GovernanceHttpError(403, 'Sin acceso a este contenedor departamental.');
     }
@@ -787,7 +887,9 @@ export async function handleSharedGovernanceQuery(params: {
   }
 
   if (action === 'GET_PREVIOUS_VERSIONS') {
-    const departmentSlug = normalizeDepartmentSlug(queryParams.departmentSlug);
+    const departmentSlug = normalizeDepartmentSlug(
+      typeof queryParams.departmentSlug === 'string' ? queryParams.departmentSlug : ''
+    );
     const reportGroupId = String(queryParams.reportGroupId ?? '').trim();
     if (!departmentSlug || !reportGroupId) {
       throw new GovernanceHttpError(400, 'departmentSlug y reportGroupId son obligatorios.');
@@ -815,7 +917,7 @@ export async function handleSharedGovernanceQuery(params: {
     const previousVersions = (res.Items ?? []).filter(
       (item) =>
         item.churchId === actor.churchId &&
-        normalizeDepartmentSlug(item.departmentSlug) === departmentSlug &&
+        normalizeDepartmentSlug(String(item.departmentSlug ?? '')) === departmentSlug &&
         !item.isLatestInGroup
     );
 
@@ -835,18 +937,9 @@ export async function handleSharedGovernanceQuery(params: {
       })
     );
 
-    // Saneamiento Zero Trust: nunca expone borradores ni notas internas de revisión en Nivel 3
     const sanitized = (res.Items ?? [])
       .filter((item) => item.isLatestInGroup === true)
-      .map(
-        ({
-          revisionReason: _rr,
-          revisionReviewNote: _rn,
-          revisionRequestedByUserId: _ru,
-          revisionReviewedByUserId: _rv,
-          ...cleanItem
-        }) => cleanItem
-      );
+      .map((item) => sanitizePublishedItem(item));
 
     return { items: sanitized };
   }

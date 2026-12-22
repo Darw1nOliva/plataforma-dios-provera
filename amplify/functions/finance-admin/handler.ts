@@ -7,8 +7,11 @@ import {
   GovernanceHttpError,
   handleSharedGovernanceLifecycle,
   handleSharedGovernanceQuery,
+  parseJsonObject,
   resolveGovernanceActor,
   syncProtectedFileReferences,
+  toReportTarget,
+  type AppSyncLambdaEvent,
   type GovernanceRuntimeEnv,
 } from '../_shared/governance-engine';
 import {
@@ -26,6 +29,29 @@ function getEnv(): GovernanceRuntimeEnv {
     securityAuditTable: process.env.SECURITY_AUDIT_TABLE ?? '',
     fileReferenceTable: process.env.FILE_REFERENCE_TABLE ?? '',
   };
+}
+
+const ALLOWED_CURRENCY_CODES = new Set([
+  'USD',
+  'HNL',
+  'MXN',
+  'GTQ',
+  'CRC',
+  'NIO',
+  'PAB',
+  'DOP',
+  'COP',
+  'PEN',
+  'CLP',
+  'ARS',
+  'BOB',
+  'PYG',
+  'UYU',
+]);
+
+function normalizeCurrencyCode(raw: unknown): string {
+  const code = String(raw ?? 'HNL').trim().toUpperCase();
+  return ALLOWED_CURRENCY_CODES.has(code) ? code : 'HNL';
 }
 
 interface FinanceLedgerEntry {
@@ -49,6 +75,10 @@ interface FinanceLedgerEntry {
   createdAt: string;
   validatedBy?: string | null;
   validatedAt?: string | null;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
 }
 
 function recalculatePeriodTotals(openingBalanceHnl: number, entries: FinanceLedgerEntry[]) {
@@ -80,17 +110,17 @@ function recalculatePeriodTotals(openingBalanceHnl: number, entries: FinanceLedg
   return { totalIncomeHnl, totalExpenseHnl, closingBalanceHnl, draftEntriesCount };
 }
 
-export const handler = async (event: any) => {
+export const handler = async (event: AppSyncLambdaEvent) => {
   const env = getEnv();
   try {
     const identity = extractEventIdentity(event);
     const actor = await resolveGovernanceActor(env, identity);
-    const fieldName = String(event?.info?.fieldName ?? '');
-    const args = event?.arguments ?? {};
+    const fieldName = String(event.info?.fieldName ?? '');
+    const args = event.arguments ?? {};
     const action = String(args.action ?? '');
 
     if (fieldName === 'financeGovernanceQuery') {
-      const params = args.paramsJson ? JSON.parse(args.paramsJson) : {};
+      const params = parseJsonObject(args.paramsJson);
       const shared = await handleSharedGovernanceQuery({
         env,
         actor,
@@ -103,7 +133,9 @@ export const handler = async (event: any) => {
       }
 
       if (action === 'LIST_CONTAINER_REPORTS') {
-        const departmentSlug = normalizeDepartmentSlug(params.departmentSlug);
+        const departmentSlug = normalizeDepartmentSlug(
+          typeof params.departmentSlug === 'string' ? params.departmentSlug : ''
+        );
         if (!DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, departmentSlug)) {
           throw new GovernanceHttpError(403, 'Sin acceso a este contenedor departamental.');
         }
@@ -128,7 +160,7 @@ export const handler = async (event: any) => {
     }
 
     if (fieldName === 'financeGovernanceMutation') {
-      const payload = JSON.parse(args.payloadJson);
+      const payload = parseJsonObject(args.payloadJson);
 
       const sharedResult = await handleSharedGovernanceLifecycle({
         env,
@@ -142,6 +174,7 @@ export const handler = async (event: any) => {
           departmentSlug: r.departmentSlug,
           periodYear: r.periodYear,
           periodMonth: r.periodMonth,
+          currencyCode: r.currencyCode,
           openingBalanceHnl: r.openingBalanceHnl,
           totalIncomeHnl: r.totalIncomeHnl,
           totalExpenseHnl: r.totalExpenseHnl,
@@ -165,7 +198,9 @@ export const handler = async (event: any) => {
       const now = new Date().toISOString();
 
       if (action === 'CREATE_OR_GET_PERIOD') {
-        const departmentSlug = normalizeDepartmentSlug(payload.departmentSlug);
+        const departmentSlug = normalizeDepartmentSlug(
+          typeof payload.departmentSlug === 'string' ? payload.departmentSlug : ''
+        );
         if (!DepartmentalGovernancePolicy.canEditDraft(actor, departmentSlug, 'FINANCE')) {
           throw new GovernanceHttpError(403, 'Solo el OP con capacidad ✦ FIN puede abrir períodos.');
         }
@@ -182,39 +217,48 @@ export const handler = async (event: any) => {
           })
         );
 
-    const existing = (existingRes.Items ?? []).find(
+        const existing = (existingRes.Items ?? []).find(
           (i) =>
             i.churchId === actor.churchId &&
-            i.periodMonth === periodMonth &&
+            Number(i.periodMonth) === periodMonth &&
             i.isLatestInGroup === true
         );
+        if (existing) {
+          return {
+            ok: true,
+            dataJson: JSON.stringify({ report: existing }),
+            message: 'Período existente recuperado.',
+          };
+        }
 
         const reportId = crypto.randomUUID();
         const reportGroupId = crypto.randomUUID();
         const deptPrefix = departmentSlug.slice(0, 4).toUpperCase();
         const monthPad = String(periodMonth).padStart(2, '0');
         const reportCode = `FIN-${deptPrefix}-${periodYear}-${monthPad}-V1`;
+        const currencyCode = normalizeCurrencyCode(payload.currencyCode);
+        const openingBalanceHnl = Math.round(Number(payload.openingBalanceHnl ?? 0) * 100) / 100;
 
         const newReport = {
           id: reportId,
           churchId: actor.churchId,
-          departmentId: String(payload.departmentId || departmentSlug),
+          departmentId: String(payload.departmentId ?? departmentSlug),
           departmentSlug,
-          departmentName: String(payload.departmentName || departmentSlug),
+          departmentName: String(payload.departmentName ?? departmentSlug),
           periodYear,
           periodMonth,
-          periodLabel: String(payload.periodLabel || `${monthPad}/${periodYear}`),
+          periodLabel: String(payload.periodLabel ?? `${monthPad}/${periodYear}`),
           reportCode,
           reportGroupId,
           versionNumber: 1,
           previousVersionId: null,
           isLatestInGroup: true,
           governanceLevel: 'DRAFT',
-          currencyCode: 'HNL',
-          openingBalanceHnl: Math.round(Number(payload.openingBalanceHnl || 0) * 100) / 100,
+          currencyCode,
+          openingBalanceHnl,
           totalIncomeHnl: 0,
           totalExpenseHnl: 0,
-          closingBalanceHnl: Math.round(Number(payload.openingBalanceHnl || 0) * 100) / 100,
+          closingBalanceHnl: openingBalanceHnl,
           draftEntriesCount: 0,
           entriesJson: JSON.stringify([]),
           generalNotes: '',
@@ -237,7 +281,7 @@ export const handler = async (event: any) => {
           departmentSlug,
           versionNumber: 1,
           action: 'PERIOD_CREATED',
-          details: `Período financiero ${reportCode} iniciado en Borrador.`,
+          details: `Período financiero ${reportCode} (${currencyCode}) iniciado en Borrador.`,
         });
 
         return { ok: true, dataJson: JSON.stringify({ report: newReport }), message: 'Período creado.' };
@@ -249,20 +293,30 @@ export const handler = async (event: any) => {
         action === 'DELETE_DRAFT_ENTRY' ||
         action === 'CREATE_ADJUSTMENT'
       ) {
+        const reportId = String(payload.reportId ?? '');
         const reportRes = await governanceDdb.send(
-          new GetCommand({ TableName: env.reportTable, Key: { id: payload.reportId } })
+          new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
         );
         const report = reportRes.Item;
         if (!report || report.churchId !== actor.churchId) {
           throw new GovernanceHttpError(404, 'Período financiero no encontrado.');
         }
-        if (!DepartmentalGovernancePolicy.canEditDraft(actor, report.departmentSlug, 'FINANCE', report as any)) {
+        const target = toReportTarget(report);
+        if (
+          !DepartmentalGovernancePolicy.canEditDraft(
+            actor,
+            target.departmentSlug,
+            'FINANCE',
+            target
+          )
+        ) {
           throw new GovernanceHttpError(403, 'El período está cerrado o no tiene permisos de edición.');
         }
 
         let entries: FinanceLedgerEntry[] = [];
         try {
-          entries = JSON.parse(report.entriesJson || '[]');
+          const parsed: unknown = JSON.parse(String(report.entriesJson ?? '[]'));
+          if (Array.isArray(parsed)) entries = parsed as FinanceLedgerEntry[];
         } catch {
           entries = [];
         }
@@ -270,12 +324,13 @@ export const handler = async (event: any) => {
         const attachedFileIds: string[] = [];
 
         if (action === 'UPSERT_ENTRY') {
-          const e = payload.entry;
-          const amountHnl = Math.round(Number(e.amountHnl || 0) * 100) / 100;
+          const e = isRecord(payload.entry) ? payload.entry : {};
+          const amountHnl = Math.round(Number(e.amountHnl ?? 0) * 100) / 100;
           if (amountHnl <= 0) {
-            throw new GovernanceHttpError(400, 'El monto en Lempiras debe ser mayor a L. 0.00.');
+            throw new GovernanceHttpError(400, 'El monto del movimiento debe ser mayor a 0.00.');
           }
-          const idx = entries.findIndex((x) => x.entryId === e.entryId);
+          const entryId = typeof e.entryId === 'string' ? e.entryId : '';
+          const idx = entries.findIndex((x) => x.entryId === entryId);
           if (idx >= 0 && entries[idx].status === 'VALIDATED') {
             throw new GovernanceHttpError(
               403,
@@ -283,32 +338,45 @@ export const handler = async (event: any) => {
             );
           }
 
+          const rawMethod = String(e.paymentMethod ?? 'EFECTIVO');
+          const paymentMethod: FinanceLedgerEntry['paymentMethod'] =
+            rawMethod === 'TRANSFERENCIA' || rawMethod === 'DEPOSITO' || rawMethod === 'CHEQUE'
+              ? rawMethod
+              : 'EFECTIVO';
+          const validateImmediately = Boolean(e.validateImmediately);
+          const attachmentFileId =
+            typeof e.attachmentFileId === 'string' && e.attachmentFileId.trim()
+              ? e.attachmentFileId.trim()
+              : null;
+
           const record: FinanceLedgerEntry = {
             entryId: idx >= 0 ? entries[idx].entryId : crypto.randomUUID(),
-            date: String(e.date),
+            date: String(e.date ?? now.slice(0, 10)),
             type: e.type === 'EXPENSE' ? 'EXPENSE' : 'INCOME',
-            category: String(e.category),
-            subCategory: e.subCategory ? String(e.subCategory) : undefined,
-            concept: String(e.concept).trim(),
-            partyName: String(e.partyName).trim(),
-            paymentMethod: e.paymentMethod || 'EFECTIVO',
-            receiptNumber: e.receiptNumber ? String(e.receiptNumber).trim() : undefined,
+            category: String(e.category ?? 'Otros'),
+            subCategory: typeof e.subCategory === 'string' ? e.subCategory : undefined,
+            concept: String(e.concept ?? '').trim(),
+            partyName: String(e.partyName ?? '').trim(),
+            paymentMethod,
+            receiptNumber:
+              typeof e.receiptNumber === 'string' ? e.receiptNumber.trim() : undefined,
             amountHnl,
-            status: e.validateImmediately ? 'VALIDATED' : 'DRAFT',
-            attachmentFileId: e.attachmentFileId || null,
-            attachmentName: e.attachmentName || null,
-            notes: e.notes ? String(e.notes).trim() : undefined,
+            status: validateImmediately ? 'VALIDATED' : 'DRAFT',
+            attachmentFileId,
+            attachmentName: typeof e.attachmentName === 'string' ? e.attachmentName : null,
+            notes: typeof e.notes === 'string' ? e.notes.trim() : undefined,
             createdBy: idx >= 0 ? entries[idx].createdBy : actor.fullName,
             createdAt: idx >= 0 ? entries[idx].createdAt : now,
-            validatedBy: e.validateImmediately ? actor.fullName : null,
-            validatedAt: e.validateImmediately ? now : null,
+            validatedBy: validateImmediately ? actor.fullName : null,
+            validatedAt: validateImmediately ? now : null,
           };
 
           if (record.attachmentFileId) attachedFileIds.push(record.attachmentFileId);
           if (idx >= 0) entries[idx] = record;
           else entries.push(record);
         } else if (action === 'VALIDATE_ENTRY') {
-          const idx = entries.findIndex((x) => x.entryId === payload.entryId);
+          const targetEntryId = String(payload.entryId ?? '');
+          const idx = entries.findIndex((x) => x.entryId === targetEntryId);
           if (idx < 0) throw new GovernanceHttpError(404, 'Asiento no encontrado.');
           entries[idx] = {
             ...entries[idx],
@@ -317,26 +385,33 @@ export const handler = async (event: any) => {
             validatedAt: now,
           };
         } else if (action === 'DELETE_DRAFT_ENTRY') {
-          const idx = entries.findIndex((x) => x.entryId === payload.entryId);
+          const targetEntryId = String(payload.entryId ?? '');
+          const idx = entries.findIndex((x) => x.entryId === targetEntryId);
           if (idx < 0) throw new GovernanceHttpError(404, 'Asiento no encontrado.');
           if (entries[idx].status !== 'DRAFT') {
             throw new GovernanceHttpError(403, 'Solo pueden eliminarse movimientos en Borrador.');
           }
           entries.splice(idx, 1);
         } else if (action === 'CREATE_ADJUSTMENT') {
-          const original = entries.find((x) => x.entryId === payload.referenceEntryId);
+          const refId = String(payload.referenceEntryId ?? '');
+          const original = entries.find((x) => x.entryId === refId);
           if (!original || original.status !== 'VALIDATED') {
             throw new GovernanceHttpError(400, 'El ajuste debe referenciar un movimiento ya validado.');
           }
-          const amountHnl = Math.round(Number(payload.amountHnl || 0) * 100) / 100;
+          const amountHnl = Math.round(Number(payload.amountHnl ?? 0) * 100) / 100;
           const justification = String(payload.justification ?? '').trim();
           if (amountHnl <= 0 || justification.length < 15) {
             throw new GovernanceHttpError(400, 'Monto positivo y justificación contable obligatoria.');
           }
 
+          const attachmentFileId =
+            typeof payload.attachmentFileId === 'string' && payload.attachmentFileId.trim()
+              ? payload.attachmentFileId.trim()
+              : null;
+
           const adjRecord: FinanceLedgerEntry = {
             entryId: crypto.randomUUID(),
-            date: String(payload.date || now.slice(0, 10)),
+            date: String(payload.date ?? now.slice(0, 10)),
             type: 'ADJUSTMENT',
             adjustmentDirection: payload.direction === 'DECREASE' ? 'DECREASE' : 'INCREASE',
             referenceEntryId: original.entryId,
@@ -344,11 +419,15 @@ export const handler = async (event: any) => {
             concept: `Ajuste sobre [${original.concept}]: ${justification}`,
             partyName: original.partyName,
             paymentMethod: original.paymentMethod,
-            receiptNumber: payload.receiptNumber ? String(payload.receiptNumber) : original.receiptNumber,
+            receiptNumber:
+              typeof payload.receiptNumber === 'string'
+                ? payload.receiptNumber
+                : original.receiptNumber,
             amountHnl,
             status: 'VALIDATED',
-            attachmentFileId: payload.attachmentFileId || null,
-            attachmentName: payload.attachmentName || null,
+            attachmentFileId,
+            attachmentName:
+              typeof payload.attachmentName === 'string' ? payload.attachmentName : null,
             notes: justification,
             createdBy: actor.fullName,
             createdAt: now,
@@ -360,12 +439,12 @@ export const handler = async (event: any) => {
           entries.push(adjRecord);
         }
 
-        const totals = recalculatePeriodTotals(Number(report.openingBalanceHnl || 0), entries);
+        const totals = recalculatePeriodTotals(Number(report.openingBalanceHnl ?? 0), entries);
 
         await governanceDdb.send(
           new UpdateCommand({
             TableName: env.reportTable,
-            Key: { id: report.id },
+            Key: { id: String(report.id) },
             UpdateExpression: `
               SET entriesJson = :entries,
                   totalIncomeHnl = :inc,
@@ -389,8 +468,8 @@ export const handler = async (event: any) => {
           await syncProtectedFileReferences({
             env,
             actor,
-            entityId: report.id,
-            entityLabel: `${report.reportCode} · ${report.departmentName}`,
+            entityId: String(report.id),
+            entityLabel: `${String(report.reportCode ?? '')} · ${String(report.departmentName ?? '')}`,
             fileIds: attachedFileIds,
           });
         }
