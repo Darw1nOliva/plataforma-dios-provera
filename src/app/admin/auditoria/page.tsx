@@ -100,7 +100,7 @@ export default function AdminAuditLogPage() {
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
 
-  const canView = Boolean(session?.permissions.canViewAuditLog);
+  const canView = Boolean(session?.baseRole === 'SA' && session?.permissions.canViewAuditLog);
 
   const loadLogs = useCallback(async () => {
     if (!canView) {
@@ -112,7 +112,7 @@ export default function AdminAuditLogPage() {
     setErrorMsg(null);
 
     try {
-      const client = generateClient<Schema>();
+      const client = generateClient<Schema>({ authMode: 'userPool' });
       const collected: AuditRecord[] = [];
       let nextToken: string | undefined = undefined;
       let pages = 0;
@@ -170,7 +170,7 @@ export default function AdminAuditLogPage() {
     }
   }, [canView]);
 
-    useEffect(() => {
+  useEffect(() => {
     let cancelled = false;
     queueMicrotask(() => {
       if (!cancelled) {
@@ -291,8 +291,7 @@ export default function AdminAuditLogPage() {
           </h1>
           <p className="text-sm text-muted max-w-lg mx-auto">
             La bitácora <code>SecurityAuditLog</code> es de acceso exclusivo para{' '}
-            <strong className="text-crema">SA</strong>, <strong className="text-crema">ADM</strong>{' '}
-            y <strong className="text-crema">AUD</strong> en modo solo lectura.
+            <strong className="text-crema">Super Administrador (SA)</strong>.
           </p>
         </div>
       </section>

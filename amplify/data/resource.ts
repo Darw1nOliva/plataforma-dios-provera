@@ -30,10 +30,10 @@ const schema = a.schema({
     .identifier(['userId'])
     .authorization((allow) => [
       allow.ownerDefinedIn('userId').to(['read']),
-      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
+      allow.groups(['SA', 'ADM']).to(['read']),
     ]),
 
-  // Bitácora Global de Ciberseguridad (INMUTABLE: solo lectura directa para SA y AUD)
+// Bitácora Global de Ciberseguridad (INMUTABLE: solo lectura directa exclusiva para SA)
   SecurityAuditLog: a
     .model({
       timestamp: a.datetime().required(),
@@ -48,7 +48,7 @@ const schema = a.schema({
       details: a.string(),
     })
     .authorization((allow) => [
-      allow.groups(['SA', 'AUD']).to(['read']),
+      allow.groups(['SA']).to(['read']),
     ]),
 
   // =========================================================
@@ -71,7 +71,7 @@ const schema = a.schema({
     ])
     .disableOperations(['queries', 'mutations', 'subscriptions'])
     .authorization((allow) => [
-      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
+      allow.groups(['SA', 'ADM']).to(['read']),
     ]),
 
   StoredFile: a
@@ -104,7 +104,7 @@ const schema = a.schema({
     ])
     .disableOperations(['queries', 'mutations', 'subscriptions'])
     .authorization((allow) => [
-      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
+      allow.groups(['SA', 'ADM']).to(['read']),
     ]),
 
   FileReference: a
@@ -128,7 +128,7 @@ const schema = a.schema({
       index('churchId').sortKeys(['linkedAt']).name('referencesByChurchId'),
     ])
     .authorization((allow) => [
-      allow.groups(['SA', 'ADM', 'AUD']).to(['read']),
+      allow.groups(['SA', 'ADM']).to(['read']),
     ]),
 
   // =========================================================
@@ -348,7 +348,7 @@ const schema = a.schema({
   listFileFolders: a
     .query()
     .returns(a.ref('FileFolderListResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP', 'AUD'])])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
     .handler(a.handler.function(fileManager)),
 
   listStoredFiles: a
@@ -364,7 +364,7 @@ const schema = a.schema({
       nextToken: a.string(),
     })
     .returns(a.ref('FileListResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP', 'AUD'])])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
     .handler(a.handler.function(fileManager)),
 
   getFileAccessUrl: a
@@ -374,7 +374,7 @@ const schema = a.schema({
       disposition: a.string(),
     })
     .returns(a.ref('FileAccessUrlResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP', 'AUD'])])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
     .handler(a.handler.function(fileManager)),
 
   resolvePublicFile: a
@@ -787,7 +787,7 @@ const schema = a.schema({
       index('churchId').sortKeys(['governanceLevel']).name('financeByChurchGovernance'),
     ])
     .disableOperations(['queries', 'mutations', 'subscriptions'])
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+    .authorization((allow) => [allow.groups(['SA', 'ADM']).to(['read'])]),
 
   DepartmentActivityReport: a
     .model({
@@ -858,7 +858,7 @@ const schema = a.schema({
       index('churchId').sortKeys(['governanceLevel']).name('activityByChurchGovernance'),
     ])
     .disableOperations(['queries', 'mutations', 'subscriptions'])
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+    .authorization((allow) => [allow.groups(['SA', 'ADM']).to(['read'])]),
 
   ReportDraftSuggestion: a
     .model({
@@ -879,7 +879,7 @@ const schema = a.schema({
       index('reportId').sortKeys(['createdAt']).name('suggestionsByReport'),
     ])
     .disableOperations(['queries', 'mutations', 'subscriptions'])
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+    .authorization((allow) => [allow.groups(['SA', 'ADM']).to(['read'])]),
 
   ReportAuditEvent: a
     .model({
@@ -900,7 +900,7 @@ const schema = a.schema({
       index('reportGroupId').sortKeys(['createdAt']).name('auditByReportGroup'),
     ])
     .disableOperations(['queries', 'mutations', 'subscriptions'])
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+    .authorization((allow) => [allow.groups(['SA', 'ADM']).to(['read'])]),
 
   GovernanceOperationResult: a.customType({
     ok: a.boolean().required(),

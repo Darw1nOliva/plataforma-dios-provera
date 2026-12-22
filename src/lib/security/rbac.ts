@@ -32,10 +32,10 @@ export const BASE_ROLE_META: Record<
     requiresDepartment: true,
   },
   AUD: {
-    label: 'Auditor (Solo Lectura)',
+    label: 'Auditor de Informes (Solo Lectura)',
     shortLabel: 'AUD',
     description:
-      'Supervisión de solo lectura sobre perfiles, libros financieros, informes y bitácora de seguridad.',
+      'Consulta en modo solo lectura de los informes financieros y de actividades publicados por departamento en Nivel 3; sin acceso a bitácoras de seguridad, perfiles ni borradores internos.',
     requiresDepartment: false,
   },
   MIEM: {
@@ -129,7 +129,7 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
 
   return {
     canAccessUsersModule: isSA || isADM,
-    canViewAuditLog: isSA || isADM || isAUD,
+    canViewAuditLog: isSA,
     canResetUserMfa: !isReadOnlyLock && (isSA || isADM),
     canManageCMS: !isReadOnlyLock && (isSA || isADM),
     canManageMinistries: !isReadOnlyLock && (isSA || isADM),
@@ -138,12 +138,12 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
       !isReadOnlyLock && (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
     canManageCanva: !isReadOnlyLock && (isSA || isADM || (deptWritable && ctx.capabilities.media)),
 
-    // Finanzas con Segregación de Funciones (SoD)
+    // Finanzas con Segregación de Funciones (SoD) — AUD solo consulta Nivel 3 publicado
     canCreateFinanceDraft: deptWritable && isOP && ctx.capabilities.finance,
     canValidateOrPublishFinance: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canViewAllDepartmentsFinance: isSA || isADM || isAUD,
     canViewDetailedFinanceLedger:
-      isSA || isADM || isAUD || isLider || (isOP && ctx.capabilities.finance),
+      isSA || isADM || isLider || (isOP && ctx.capabilities.finance),
     canManageDonationInbox: deptWritable && (isOP || isLider) && ctx.capabilities.generalTreasury,
 
     // Informes de actividades (9 secciones · ✦ ACT)
@@ -156,8 +156,8 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     // Soft-Delete / Archivado inmutable
     canArchiveRecords: !isReadOnlyLock && (isSA || isADM),
 
-    // Administrador de Archivos Centralizado (SA, ADM, MED y AUD solo lectura)
-    canAccessFileManager: isSA || isADM || ctx.capabilities.media || isAUD,
+    // Administrador de Archivos Centralizado (SA, ADM y capacidades MED; sin acceso para AUD)
+    canAccessFileManager: isSA || isADM || ctx.capabilities.media,
     canUploadFiles:
       !isReadOnlyLock &&
       (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),

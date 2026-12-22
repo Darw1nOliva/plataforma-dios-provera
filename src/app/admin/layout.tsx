@@ -43,7 +43,6 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     );
   }
 
-  const isReadOnlyAuditor = session.baseRole === 'AUD';
   const canAccessCms =
     session.permissions.canManageCMS ||
     session.permissions.canManageNews ||
@@ -102,9 +101,9 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     },
     {
       href: '/admin/usuarios',
-      label: isReadOnlyAuditor ? 'Directorio de Usuarios' : 'Usuarios y Roles',
+      label: 'Usuarios y Roles',
       icon: Users,
-      visible: session.permissions.canAccessUsersModule || isReadOnlyAuditor,
+      visible: session.permissions.canAccessUsersModule,
     },
     {
       href: '/admin/auditoria',
