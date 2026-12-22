@@ -1,3 +1,4 @@
+/* eslint-disable @next/next/no-img-element */
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
@@ -13,6 +14,8 @@ import {
   Lock,
   CheckCircle2,
   CalendarClock,
+  Hash,
+  Archive,
 } from 'lucide-react';
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
@@ -20,6 +23,7 @@ import { useAuth } from '@/components/auth/AuthProvider';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
 import { OfficialReportHeader } from '@/components/shared/OfficialReportHeader';
 import { matchesUserDepartment, slugifyMinistry } from '@/lib/cms/defaults';
+import { resolveMediaUrl } from '@/lib/cms/media';
 import {
   DepartmentalGovernancePolicy,
   type GovernanceActorContext,
@@ -34,12 +38,22 @@ import type {
 } from '@/lib/cms/types';
 import { formatHondurasDateTime } from '@/lib/security/formatters';
 
+function safeDecodeSlug(rawSlug: string | undefined): string {
+  if (!rawSlug) return '';
+  try {
+    return decodeURIComponent(rawSlug).trim();
+  } catch {
+    return rawSlug.trim();
+  }
+}
+
 export default function MinistryDepartmentSubpage() {
   const params = useParams<{ slug: string }>();
-  const slug = decodeURIComponent(params?.slug ?? '');
+  const slug = safeDecodeSlug(params?.slug);
   const { session } = useAuth();
 
   const [ministry, setMinistry] = useState<MinistryRecord | null>(null);
+  const [coverSrc, setCoverSrc] = useState<string | null>(null);
   const [boardTerms, setBoardTerms] = useState<MinistryBoardTermRecord[]>([]);
   const [deptNews, setDeptNews] = useState<NewsEventRecord[]>([]);
   const [loading, setLoading] = useState(true);
@@ -53,6 +67,7 @@ export default function MinistryDepartmentSubpage() {
 
     setLoading(true);
     setLoadError(null);
+
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const [minRes, termsRes, newsRes] = await Promise.all([
@@ -61,24 +76,37 @@ export default function MinistryDepartmentSubpage() {
         client.models.NewsEvent.list({ limit: 200 }),
       ]);
 
+      if (minRes.errors?.length) {
+        throw new Error(minRes.errors[0]?.message ?? 'Error al consultar Ministry.');
+      }
+
       const normalizedSlug = slugifyMinistry(slug);
       const found = (minRes.data ?? []).find(
-        (m) => slugifyMinistry(m.slug) === normalizedSlug || slugifyMinistry(m.name) === normalizedSlug
+        (m) =>
+          m.id === slug ||
+          slugifyMinistry(m.slug ?? '') === normalizedSlug ||
+          slugifyMinistry(m.name) === normalizedSlug
       );
 
       if (!found) {
         setMinistry(null);
+        setCoverSrc(null);
         setLoading(false);
         return;
       }
 
+      const canonicalSlug = found.slug?.trim() || slugifyMinistry(found.name);
+      const canonicalNameSlug = slugifyMinistry(found.name);
+
       const mappedMinistry: MinistryRecord = {
         id: found.id,
-        slug: found.slug,
+        slug: canonicalSlug,
         name: found.name,
         shortDescription: found.shortDescription ?? '',
         scheduleInfo: found.scheduleInfo ?? '',
+        coverFileId: found.coverFileId ?? null,
         coverKey: found.coverKey ?? null,
+        coverUrl: found.coverUrl ?? null,
         sortOrder: found.sortOrder,
         status:
           found.status === 'INACTIVE' || found.status === 'ARCHIVED' ? found.status : 'ACTIVE',
@@ -86,6 +114,18 @@ export default function MinistryDepartmentSubpage() {
         updatedBy: found.updatedBy ?? null,
       };
       setMinistry(mappedMinistry);
+
+      if (mappedMinistry.coverFileId || mappedMinistry.coverKey || mappedMinistry.coverUrl) {
+        const resolved = await resolveMediaUrl({
+          fileId: mappedMinistry.coverFileId ?? null,
+          key: mappedMinistry.coverKey,
+          url: mappedMinistry.coverUrl ?? null,
+          preferAuthenticated: true,
+        });
+        setCoverSrc(resolved);
+      } else {
+        setCoverSrc(null);
+      }
 
       const mappedTerms: MinistryBoardTermRecord[] = (termsRes.data ?? [])
         .filter((t) => t.ministryId === found.id)
@@ -117,11 +157,12 @@ export default function MinistryDepartmentSubpage() {
       setBoardTerms(mappedTerms);
 
       const mappedNews: NewsEventRecord[] = (newsRes.data ?? [])
-        .filter(
-          (n) =>
-            n.ministryId === found.id ||
-            (n.ministryName && slugifyMinistry(n.ministryName) === normalizedSlug)
-        )
+        .filter((n) => {
+          if (n.ministryId === found.id) return true;
+          if (!n.ministryName) return false;
+          const newsMinSlug = slugifyMinistry(n.ministryName);
+          return newsMinSlug === canonicalSlug || newsMinSlug === canonicalNameSlug;
+        })
         .map((n): NewsEventRecord => {
           const newsStatus: NewsEventStatus =
             n.status === 'ARCHIVED' ? 'ARCHIVED' : 'PUBLISHED';
@@ -148,7 +189,8 @@ export default function MinistryDepartmentSubpage() {
         })
         .sort((a, b) => new Date(b.publishedAt).getTime() - new Date(a.publishedAt).getTime());
       setDeptNews(mappedNews);
-    } catch {
+    } catch (err) {
+      console.error('[MINISTRY_SUBPAGE_LOAD_ERROR]', err);
       setLoadError('No se pudo cargar la información del departamento en este momento.');
     } finally {
       setLoading(false);
@@ -181,7 +223,7 @@ export default function MinistryDepartmentSubpage() {
     return (
       <section className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
         <p className="eyebrow">Subpágina Departamental · Sección 2.4</p>
-        <p className="text-sm text-rose-300">{loadError}</p>
+        <p className="text-sm text-rose-300 [[data-theme=light]_&]:text-rose-800">{loadError}</p>
         <button
           type="button"
           onClick={() => void loadDepartmentWorkspace()}
@@ -217,7 +259,13 @@ export default function MinistryDepartmentSubpage() {
   // Control estricto ABAC v2.0: SA, ADM, AUD o integrante asignado a este departamento
   const isGlobalReader =
     session.baseRole === 'SA' || session.baseRole === 'ADM' || session.baseRole === 'AUD';
-  const belongsToDepartment = matchesUserDepartment(session.departmentId, ministry);
+  const normalizedUserDept = session.departmentId ? slugifyMinistry(session.departmentId) : '';
+  const belongsToDepartment =
+    matchesUserDepartment(session.departmentId, ministry) ||
+    session.departmentId === ministry.id ||
+    (Boolean(normalizedUserDept) &&
+      (normalizedUserDept === ministry.slug ||
+        normalizedUserDept === slugifyMinistry(ministry.name)));
 
   if (!isGlobalReader && !belongsToDepartment) {
     return (
@@ -237,6 +285,9 @@ export default function MinistryDepartmentSubpage() {
     );
   }
 
+  const isArchived = ministry.status === 'ARCHIVED';
+  const isAuditor = session.baseRole === 'AUD';
+
   const governanceActor: GovernanceActorContext = {
     userId: session.userId,
     fullName: session.fullName,
@@ -248,11 +299,13 @@ export default function MinistryDepartmentSubpage() {
     status: 'ACTIVE',
   };
 
-  const canAccessDeptFinance =
+  const canAccessDeptFinanceContainer =
+    !isArchived &&
     DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
     (session.baseRole !== 'OP' || session.capabilities.finance);
 
-  const canAccessDeptActivities =
+  const canAccessDeptActivitiesContainer =
+    !isArchived &&
     DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
     (session.baseRole !== 'OP' || session.capabilities.activities);
 
@@ -264,27 +317,35 @@ export default function MinistryDepartmentSubpage() {
       code: '✦ FIN',
       title: 'Borradores Financieros y Libro Departamental',
       icon: DollarSign,
-      enabled: canAccessDeptFinance,
+      enabled: canAccessDeptFinanceContainer || isAuditor || isArchived,
       description:
         'Libro contable departamental en moneda local o USD: registro de ingresos/egresos (✦ FIN), validación inmutable por Líder/ADM y publicación en Portal Interno.',
-      actionHref: `/admin/finanzas?dept=${encodeURIComponent(ministry.slug)}`,
-      actionLabel: 'Abrir Finanzas del Departamento',
+      actionHref: canAccessDeptFinanceContainer
+        ? `/admin/finanzas?dept=${encodeURIComponent(ministry.slug)}`
+        : '/admin/finanzas',
+      actionLabel: canAccessDeptFinanceContainer
+        ? 'Abrir Finanzas del Departamento'
+        : 'Ver Informes Publicados (Nivel 3)',
     },
     {
       code: '✦ ACT',
       title: 'Informes de Actividades (9 Secciones)',
       icon: ClipboardList,
-      enabled: canAccessDeptActivities,
+      enabled: canAccessDeptActivitiesContainer || isAuditor || isArchived,
       description:
         'Informes de actividades en 9 secciones con matriz de frutos y permanencia, validación inmutable SHA-256, impresión oficial Carta y consolidado global.',
-      actionHref: `/admin/actividades?dept=${encodeURIComponent(ministry.slug)}`,
-      actionLabel: 'Abrir Actividades del Departamento',
+      actionHref: canAccessDeptActivitiesContainer
+        ? `/admin/actividades?dept=${encodeURIComponent(ministry.slug)}`
+        : '/admin/actividades',
+      actionLabel: canAccessDeptActivitiesContainer
+        ? 'Abrir Actividades del Departamento'
+        : 'Ver Informes Publicados (Nivel 3)',
     },
     {
       code: '✦ MED',
       title: 'Noticias, Avisos y Recursos Canva',
       icon: Newspaper,
-      enabled: session.permissions.canManageNews,
+      enabled: !isArchived && session.permissions.canManageNews,
       description:
         'Publica comunicados y eventos especiales de este ministerio directamente en el Portal Público.',
       actionHref: '/admin/cms?tab=noticias',
@@ -294,7 +355,7 @@ export default function MinistryDepartmentSubpage() {
       code: '✦ TES-G',
       title: 'Bandeja de Donaciones',
       icon: HandHeart,
-      enabled: session.permissions.canManageDonationInbox,
+      enabled: !isArchived && session.permissions.canManageDonationInbox,
       description:
         'Espacio reservado para seguimiento de avisos y ofrendas asignadas cuando el módulo de Tesorería esté habilitado.',
       actionHref: null,
@@ -313,9 +374,15 @@ export default function MinistryDepartmentSubpage() {
           Volver
         </ViewTransitionLink>
 
-        <span className="px-3 py-1 rounded-full text-xs font-semibold bg-accent-soft text-accent border border-accent">
-          Subpágina Departamental · {ministry.status}
-        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="px-3 py-1 rounded-full text-[11px] font-mono bg-surface text-muted border border-linea inline-flex items-center gap-1">
+            <Hash className="w-3 h-3 text-accent" />
+            ID: {ministry.id}
+          </span>
+          <span className="px-3 py-1 rounded-full text-xs font-semibold bg-accent-soft text-accent border border-accent">
+            Subpágina Departamental · {ministry.status}
+          </span>
+        </div>
       </div>
 
       {/* Encabezado Oficial Institucional obligatorio */}
@@ -325,18 +392,42 @@ export default function MinistryDepartmentSubpage() {
         departmentName={ministry.name}
       />
 
+      {isArchived && (
+        <div className="rounded-2xl p-4 bg-amber-500/10 border border-amber-500/40 text-xs text-amber-300 [[data-theme=light]_&]:text-amber-800 flex items-center gap-2.5">
+          <Archive className="w-4 h-4 shrink-0" />
+          <span>
+            Este departamento se encuentra <strong>Archivado (Histórico)</strong>. Su historial de
+            directivas, noticias e informes publicados se conserva intacto en modo solo lectura.
+          </span>
+        </div>
+      )}
+
       {/* Resumen del Ministerio */}
-      <div className="editorial-card-static rounded-3xl p-6 space-y-2">
-        <h1 className="editorial-title text-3xl sm:text-4xl">{ministry.name}</h1>
-        {ministry.shortDescription && (
-          <p className="text-sm text-muted leading-relaxed">{ministry.shortDescription}</p>
+      <div className="editorial-card-static rounded-3xl p-6 flex flex-col sm:flex-row sm:items-center gap-5">
+        {coverSrc && (
+          <img
+            src={coverSrc}
+            alt={ministry.name}
+            className="w-20 h-20 rounded-2xl object-cover border border-linea bg-charcoal shrink-0"
+          />
         )}
-        {ministry.scheduleInfo && (
-          <p className="text-xs text-oroclaro inline-flex items-center gap-1.5 pt-1">
-            <CalendarClock className="w-3.5 h-3.5 text-accent" />
-            Horario habitual: {ministry.scheduleInfo}
-          </p>
-        )}
+        <div className="space-y-2 min-w-0">
+          <h1 className="editorial-title text-3xl sm:text-4xl">{ministry.name}</h1>
+          {ministry.shortDescription && (
+            <p className="text-sm text-muted leading-relaxed">{ministry.shortDescription}</p>
+          )}
+          <div className="flex flex-wrap items-center gap-4 pt-1 text-xs">
+            {ministry.scheduleInfo && (
+              <p className="text-oroclaro inline-flex items-center gap-1.5">
+                <CalendarClock className="w-3.5 h-3.5 text-accent" />
+                Horario habitual: {ministry.scheduleInfo}
+              </p>
+            )}
+            <p className="font-mono text-muted">
+              Ruta: <code>/admin/ministerios/{ministry.slug}</code>
+            </p>
+          </div>
+        </div>
       </div>
 
       {/* Espacios preparados para ✦ FIN, ✦ ACT, ✦ MED y ✦ TES-G */}
@@ -455,7 +546,7 @@ export default function MinistryDepartmentSubpage() {
               <CheckCircle2 className="w-4 h-4 text-accent" />
               <h2 className="font-serif text-2xl text-crema">Noticias del Departamento</h2>
             </div>
-            {session.permissions.canManageNews && (
+            {!isArchived && session.permissions.canManageNews && (
               <ViewTransitionLink
                 href="/admin/cms?tab=noticias"
                 className="text-xs font-semibold text-accent hover:underline"
@@ -495,3 +586,4 @@ export default function MinistryDepartmentSubpage() {
     </section>
   );
 }
+

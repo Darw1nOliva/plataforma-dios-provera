@@ -15,6 +15,8 @@ import {
   UserPlus,
   Trash2,
   History,
+  Lock,
+  Hash,
 } from 'lucide-react';
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
@@ -70,6 +72,7 @@ export function CmsMinistriesTab({
   onRefresh,
 }: CmsMinistriesTabProps) {
   const { session } = useAuth();
+  const isSA = session?.baseRole === 'SA';
 
   // Modal Ministerio
   const [ministryModalOpen, setMinistryModalOpen] = useState(false);
@@ -152,8 +155,8 @@ export function CmsMinistriesTab({
     e.preventDefault();
     if (!session?.permissions.canManageMinistries) return;
 
-    const cleanName = minName.trim();
-    if (cleanName.length < 2) return;
+    const effectiveName = editingMinistry && !isSA ? editingMinistry.name : minName.trim();
+    if (effectiveName.length < 2) return;
 
     const trimmedCoverUrl = minCoverUrl.trim();
     if (trimmedCoverUrl.length > 0 && !isValidHttpsUrl(trimmedCoverUrl)) {
@@ -174,26 +177,59 @@ export function CmsMinistriesTab({
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
       let savedMinistryId: string | null = null;
+      let shouldSyncCoverRef = false;
       let successMessage = '';
 
       if (editingMinistry) {
-        const res = await client.models.Ministry.update({
+        const prevCoverFileId = editingMinistry.coverFileId ?? null;
+        const prevCoverKey = editingMinistry.coverKey ?? null;
+        const prevCoverUrl = editingMinistry.coverUrl ?? null;
+
+        const coverChanged =
+          finalCoverFileId !== prevCoverFileId ||
+          finalCoverKey !== prevCoverKey ||
+          finalCoverUrl !== prevCoverUrl;
+
+        const updatePayload: {
+          id: string;
+          name?: string;
+          shortDescription?: string | null;
+          scheduleInfo?: string | null;
+          coverFileId?: string | null;
+          coverKey?: string | null;
+          coverUrl?: string | null;
+          status?: MinistryStatus;
+          updatedBy?: string;
+        } = {
           id: editingMinistry.id,
-          name: cleanName,
           shortDescription: minDescription.trim() || null,
           scheduleInfo: minScheduleInfo.trim() || null,
-          coverFileId: finalCoverFileId,
-          coverKey: finalCoverKey,
-          coverUrl: finalCoverUrl,
           status: minStatus,
           updatedBy: session.email,
-        });
+        };
+
+        // Solo Super Administrador (SA) puede modificar el nombre una vez creado
+        if (isSA && effectiveName !== editingMinistry.name) {
+          updatePayload.name = effectiveName;
+        }
+
+        // Solo envía campos de portada si realmente fueron modificados
+        if (coverChanged) {
+          updatePayload.coverFileId = finalCoverFileId;
+          updatePayload.coverKey = finalCoverKey;
+          updatePayload.coverUrl = finalCoverUrl;
+          shouldSyncCoverRef = true;
+        }
+
+        const res = await client.models.Ministry.update(updatePayload);
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
         savedMinistryId = editingMinistry.id;
-        successMessage = `Ministerio «${cleanName}» actualizado correctamente.`;
+        successMessage = `Ministerio «${effectiveName}» (ID: ${editingMinistry.id}) actualizado correctamente.`;
       } else {
-        const baseSlug = slugifyMinistry(cleanName);
-        const slugExists = sortedMinistries.some((m) => m.slug === baseSlug);
+        const baseSlug = slugifyMinistry(effectiveName);
+        const slugExists = sortedMinistries.some(
+          (m) => (m.slug?.trim() || slugifyMinistry(m.name)) === baseSlug
+        );
         const uniqueSlug = slugExists
           ? `${baseSlug}-${Math.floor(100 + Math.random() * 900)}`
           : baseSlug;
@@ -204,7 +240,7 @@ export function CmsMinistriesTab({
 
         const res = await client.models.Ministry.create({
           slug: uniqueSlug,
-          name: cleanName,
+          name: effectiveName,
           shortDescription: minDescription.trim() || null,
           scheduleInfo: minScheduleInfo.trim() || null,
           coverFileId: finalCoverFileId,
@@ -217,17 +253,18 @@ export function CmsMinistriesTab({
         });
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
         savedMinistryId = res.data?.id ?? null;
-        successMessage = `Ministerio «${cleanName}» creado y habilitado con su subpágina departamental (/admin/ministerios/${uniqueSlug}).`;
+        shouldSyncCoverRef = Boolean(finalCoverFileId);
+        successMessage = `Ministerio «${effectiveName}» creado con ID único ${savedMinistryId ?? 'asignado'} y subpágina (/admin/ministerios/${uniqueSlug}).`;
       }
 
       // Sincroniza o desvincula la referencia en FileReference (nunca toca ni borra el archivo original)
-      if (savedMinistryId) {
+      if (savedMinistryId && shouldSyncCoverRef) {
         const syncRes = await syncEntityFileReference({
           module: 'MINISTRY',
           entityType: 'Ministry',
           entityId: savedMinistryId,
           fieldName: 'coverFileId',
-          entityLabel: cleanName,
+          entityLabel: effectiveName,
           fileId: finalCoverFileId,
         });
         if (!syncRes.ok) {
@@ -241,9 +278,10 @@ export function CmsMinistriesTab({
       await onRefresh();
     } catch (err) {
       console.error('[MINISTRY_SAVE_ERROR]', err);
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
       setFeedback({
         type: 'error',
-        text: 'No se pudo guardar el ministerio o departamento.',
+        text: `No se pudo guardar el ministerio o departamento${detail}.`,
       });
     } finally {
       setBusy(false);
@@ -254,11 +292,12 @@ export function CmsMinistriesTab({
     setBusy(true);
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
-      await client.models.Ministry.update({
+      const res = await client.models.Ministry.update({
         id: m.id,
         status: nextStatus,
         updatedBy: session?.email,
       });
+      if (res.errors?.length) throw new Error(res.errors[0]?.message);
       setFeedback({
         type: 'success',
         text: `Estado de «${m.name}» cambiado a ${MINISTRY_STATUS_BADGE[nextStatus].label}.`,
@@ -266,7 +305,11 @@ export function CmsMinistriesTab({
       await onRefresh();
     } catch (err) {
       console.error('[MINISTRY_STATUS_ERROR]', err);
-      setFeedback({ type: 'error', text: 'No se pudo cambiar el estado del ministerio.' });
+      const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+      setFeedback({
+        type: 'error',
+        text: `No se pudo cambiar el estado del ministerio${detail}.`,
+      });
     } finally {
       setBusy(false);
     }
@@ -327,6 +370,8 @@ export function CmsMinistriesTab({
 
     try {
       const client = generateClient<Schema>({ authMode: 'userPool' });
+      const resolvedSlug =
+        boardModalMinistry.slug?.trim() || slugifyMinistry(boardModalMinistry.name);
 
       const previousActiveTerms = boardTerms.filter(
         (t) => t.ministryId === boardModalMinistry.id && t.status === 'ACTIVE'
@@ -342,7 +387,7 @@ export function CmsMinistriesTab({
 
       const res = await client.models.MinistryBoardTerm.create({
         ministryId: boardModalMinistry.id,
-        ministrySlug: boardModalMinistry.slug,
+        ministrySlug: resolvedSlug,
         ministryName: boardModalMinistry.name,
         periodLabel: periodLabel.trim(),
         startDate,
@@ -372,6 +417,8 @@ export function CmsMinistriesTab({
     }
   };
 
+  const canEditNameInModal = !editingMinistry || isSA;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -381,8 +428,8 @@ export function CmsMinistriesTab({
             Ministerios y Departamentos Activos
           </h2>
           <p className="text-xs text-muted mt-0.5">
-            Fuente única de verdad: alimenta Usuarios y Roles, Noticias/Eventos y habilita
-            automáticamente la subpágina administrativa de cada departamento.
+            Fuente única de verdad: asigna un ID único inmutable, alimenta Usuarios y Roles,
+            Noticias/Eventos y habilita la subpágina administrativa de cada departamento.
           </p>
         </div>
 
@@ -431,6 +478,7 @@ export function CmsMinistriesTab({
               (t) => t.status === 'HISTORICAL'
             ).length;
             const coverSrc = coverPreviews[m.id];
+            const effectiveSlug = m.slug?.trim() || slugifyMinistry(m.name);
 
             return (
               <article
@@ -450,7 +498,11 @@ export function CmsMinistriesTab({
                       <div className="min-w-0">
                         <h3 className="font-serif text-2xl text-crema truncate">{m.name}</h3>
                         <p className="text-[11px] font-mono text-muted truncate">
-                          /admin/ministerios/{m.slug}
+                          /admin/ministerios/{effectiveSlug}
+                        </p>
+                        <p className="text-[10px] font-mono text-muted/80 truncate inline-flex items-center gap-1 mt-0.5">
+                          <Hash className="w-2.5 h-2.5 text-accent shrink-0" />
+                          ID: {m.id}
                         </p>
                       </div>
                     </div>
@@ -505,7 +557,7 @@ export function CmsMinistriesTab({
 
                 <div className="flex flex-wrap items-center gap-1.5 pt-3 border-t border-linea text-[11px]">
                   <ViewTransitionLink
-                    href={`/admin/ministerios/${m.slug}`}
+                    href={`/admin/ministerios/${effectiveSlug}`}
                     className="px-3.5 py-1.5 rounded-full bg-accent text-white font-semibold hover-bg-accent transition inline-flex items-center gap-1.5"
                   >
                     <ExternalLink className="w-3 h-3" />
@@ -600,24 +652,56 @@ export function CmsMinistriesTab({
               </button>
             </div>
 
+            {editingMinistry && (
+              <div className="rounded-2xl bg-surface border border-linea p-3.5 text-[11px] space-y-1">
+                <p className="text-muted">
+                  <strong className="text-warm">ID Único Inmutable:</strong>{' '}
+                  <code className="font-mono text-crema select-all">{editingMinistry.id}</code>
+                </p>
+                <p className="text-muted">
+                  <strong className="text-warm">Ruta de Subpágina:</strong>{' '}
+                  <code className="font-mono text-oroclaro">
+                    /admin/ministerios/
+                    {editingMinistry.slug?.trim() || slugifyMinistry(editingMinistry.name)}
+                  </code>
+                </p>
+              </div>
+            )}
+
             <form onSubmit={handleSaveMinistry} className="space-y-4">
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-warm">
-                  Nombre del Ministerio o Departamento *
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-warm">
+                    Nombre del Ministerio o Departamento *
+                  </label>
+                  {editingMinistry && !isSA && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-amber-400 [[data-theme=light]_&]:text-amber-800">
+                      <Lock className="w-3 h-3" />
+                      Solo SA puede renombrar
+                    </span>
+                  )}
+                </div>
                 <input
                   type="text"
                   required
                   minLength={2}
                   maxLength={90}
+                  disabled={!canEditNameInModal}
                   value={minName}
                   onChange={(e) => setMinName(e.target.value)}
                   placeholder="Ej. Embajadores de Cristo (Jóvenes)"
-                  className="admin-input"
+                  className="admin-input disabled:opacity-65 disabled:cursor-not-allowed"
                 />
                 {minName.trim().length > 0 && !editingMinistry && (
                   <p className="text-[11px] text-muted">
-                    Subpágina automática: <code>/admin/ministerios/{slugifyMinistry(minName)}</code>
+                    Subpágina automática: <code>/admin/ministerios/{slugifyMinistry(minName)}</code>{' '}
+                    · Se asignará un ID único inmutable al guardar.
+                  </p>
+                )}
+                {editingMinistry && !isSA && (
+                  <p className="text-[11px] text-muted">
+                    Para mantener la trazabilidad de usuarios, informes y subpáginas, una vez creado
+                    el nombre solo puede ser modificado por un Super Administrador (SA).
                   </p>
                 )}
               </div>
