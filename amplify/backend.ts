@@ -9,6 +9,8 @@ import { authSecurity } from './functions/auth-security/resource';
 import { userAdmin } from './functions/user-admin/resource';
 import { cmsAdmin } from './functions/cms-admin/resource';
 import { fileManager } from './functions/file-manager/resource';
+import { financeAdmin } from './functions/finance-admin/resource';
+import { activityAdmin } from './functions/activity-admin/resource';
 
 const backend = defineBackend({
   auth,
@@ -20,6 +22,8 @@ const backend = defineBackend({
   userAdmin,
   cmsAdmin,
   fileManager,
+  financeAdmin,
+  activityAdmin,
 });
 
 // Endurecimiento de Amazon Cognito (Normativa NIST SP 800-63B / OWASP ASVS)
@@ -64,6 +68,10 @@ const siteSettingsTable = backend.data.resources.tables['SiteSettings'];
 const fileFolderTable = backend.data.resources.tables['FileFolder'];
 const storedFileTable = backend.data.resources.tables['StoredFile'];
 const fileReferenceTable = backend.data.resources.tables['FileReference'];
+const financeReportTable = backend.data.resources.tables['DepartmentFinanceReport'];
+const activityReportTable = backend.data.resources.tables['DepartmentActivityReport'];
+const suggestionTable = backend.data.resources.tables['ReportDraftSuggestion'];
+const auditEventTable = backend.data.resources.tables['ReportAuditEvent'];
 
 const appBaseUrl = (process.env.NEXT_PUBLIC_SITE_URL ?? 'https://addiosproveera.org').replace(/\/$/, '');
 
@@ -172,3 +180,75 @@ backend.fileManager.addEnvironment('STORED_FILE_TABLE', storedFileTable.tableNam
 backend.fileManager.addEnvironment('FILE_REFERENCE_TABLE', fileReferenceTable.tableName);
 backend.fileManager.addEnvironment('AUDIT_LOG_TABLE', auditLogTable.tableName);
 backend.fileManager.addEnvironment('STORAGE_BUCKET_NAME', mediaBucket.bucketName);
+
+// 9. Permisos mínimos estrictos para la Lambda finance-admin (Módulo 3 — Finanzas Departamentales)
+userProfileTable.grantReadData(backend.financeAdmin.resources.lambda);
+financeReportTable.grantReadWriteData(backend.financeAdmin.resources.lambda);
+suggestionTable.grantReadWriteData(backend.financeAdmin.resources.lambda);
+auditEventTable.grantReadWriteData(backend.financeAdmin.resources.lambda);
+fileReferenceTable.grantReadWriteData(backend.financeAdmin.resources.lambda);
+auditLogTable.grantWriteData(backend.financeAdmin.resources.lambda);
+
+backend.financeAdmin.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    actions: [
+      'dynamodb:Query',
+      'dynamodb:GetItem',
+      'dynamodb:PutItem',
+      'dynamodb:UpdateItem',
+    ],
+    resources: [
+      financeReportTable.tableArn,
+      `${financeReportTable.tableArn}/index/*`,
+      suggestionTable.tableArn,
+      `${suggestionTable.tableArn}/index/*`,
+      auditEventTable.tableArn,
+      `${auditEventTable.tableArn}/index/*`,
+      fileReferenceTable.tableArn,
+      `${fileReferenceTable.tableArn}/index/*`,
+    ],
+  })
+);
+
+backend.financeAdmin.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
+backend.financeAdmin.addEnvironment('FINANCE_REPORT_TABLE', financeReportTable.tableName);
+backend.financeAdmin.addEnvironment('SUGGESTION_TABLE', suggestionTable.tableName);
+backend.financeAdmin.addEnvironment('AUDIT_EVENT_TABLE', auditEventTable.tableName);
+backend.financeAdmin.addEnvironment('FILE_REFERENCE_TABLE', fileReferenceTable.tableName);
+backend.financeAdmin.addEnvironment('SECURITY_AUDIT_TABLE', auditLogTable.tableName);
+
+// 10. Permisos mínimos estrictos para la Lambda activity-admin (Módulo 4 — Informes de Actividades)
+userProfileTable.grantReadData(backend.activityAdmin.resources.lambda);
+activityReportTable.grantReadWriteData(backend.activityAdmin.resources.lambda);
+suggestionTable.grantReadWriteData(backend.activityAdmin.resources.lambda);
+auditEventTable.grantReadWriteData(backend.activityAdmin.resources.lambda);
+fileReferenceTable.grantReadWriteData(backend.activityAdmin.resources.lambda);
+auditLogTable.grantWriteData(backend.activityAdmin.resources.lambda);
+
+backend.activityAdmin.resources.lambda.addToRolePolicy(
+  new PolicyStatement({
+    actions: [
+      'dynamodb:Query',
+      'dynamodb:GetItem',
+      'dynamodb:PutItem',
+      'dynamodb:UpdateItem',
+    ],
+    resources: [
+      activityReportTable.tableArn,
+      `${activityReportTable.tableArn}/index/*`,
+      suggestionTable.tableArn,
+      `${suggestionTable.tableArn}/index/*`,
+      auditEventTable.tableArn,
+      `${auditEventTable.tableArn}/index/*`,
+      fileReferenceTable.tableArn,
+      `${fileReferenceTable.tableArn}/index/*`,
+    ],
+  })
+);
+
+backend.activityAdmin.addEnvironment('USER_PROFILE_TABLE', userProfileTable.tableName);
+backend.activityAdmin.addEnvironment('ACTIVITY_REPORT_TABLE', activityReportTable.tableName);
+backend.activityAdmin.addEnvironment('SUGGESTION_TABLE', suggestionTable.tableName);
+backend.activityAdmin.addEnvironment('AUDIT_EVENT_TABLE', auditEventTable.tableName);
+backend.activityAdmin.addEnvironment('FILE_REFERENCE_TABLE', fileReferenceTable.tableName);
+backend.activityAdmin.addEnvironment('SECURITY_AUDIT_TABLE', auditLogTable.tableName);

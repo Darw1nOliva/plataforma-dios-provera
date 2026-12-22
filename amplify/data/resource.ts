@@ -3,7 +3,8 @@ import { authSecurity } from '../functions/auth-security/resource';
 import { userAdmin } from '../functions/user-admin/resource';
 import { cmsAdmin } from '../functions/cms-admin/resource';
 import { fileManager } from '../functions/file-manager/resource';
-
+import { financeAdmin } from '../functions/finance-admin/resource';
+import { activityAdmin } from '../functions/activity-admin/resource';
 const schema = a.schema({
   // Perfil institucional y permisos transversales v2.0 verificados en servidor
   // Zero Trust: toda creación/modificación ocurre exclusivamente vía Lambdas autorizadas
@@ -712,6 +713,243 @@ const schema = a.schema({
     .returns(a.ref('AdminUserActionResult'))
     .authorization((allow) => [allow.groups(['SA', 'ADM'])])
     .handler(a.handler.function(userAdmin)),
+
+// =========================================================
+  // MÓDULOS 3 Y 4 — GOBERNANZA EN 3 NIVELES (ZERO TRUST)
+  // =========================================================
+  ReportGovernanceLevel: a.enum(['DRAFT', 'IN_REVIEW', 'VALIDATED', 'PUBLISHED']),
+  ReportRevisionStatus: a.enum(['NONE', 'PENDING', 'APPROVED', 'REJECTED']),
+  ReportDomainType: a.enum(['FINANCE', 'ACTIVITY']),
+
+  DepartmentFinanceReport: a
+    .model({
+      churchId: a.string().required(),
+      departmentId: a.string().required(),
+      departmentSlug: a.string().required(),
+      departmentName: a.string().required(),
+      periodYear: a.integer().required(),
+      periodMonth: a.integer().required(),
+      periodLabel: a.string().required(),
+      reportCode: a.string().required(),
+
+      // Cadena de versiones inmutables (v1, v2, v3...)
+      reportGroupId: a.string().required(),
+      versionNumber: a.integer().required(),
+      previousVersionId: a.string(),
+      isLatestInGroup: a.boolean().required(),
+      governanceLevel: a.ref('ReportGovernanceLevel').required(),
+
+      // Saldos y asientos en Lempiras (HNL)
+      currencyCode: a.string().required(), // 'HNL'
+      openingBalanceHnl: a.float().required(),
+      totalIncomeHnl: a.float().required(),
+      totalExpenseHnl: a.float().required(),
+      closingBalanceHnl: a.float().required(),
+      draftEntriesCount: a.integer().required(),
+      entriesJson: a.string().required(), // Movimientos + Notas de ajuste contable
+      generalNotes: a.string(),
+
+      // Huella inmutable y criptográfica (Nivel 2 y Nivel 3)
+      integrityHash: a.string(),
+      createdByUserId: a.string().required(),
+      createdByName: a.string().required(),
+      createdByRole: a.string().required(),
+      createdAt: a.datetime().required(),
+      updatedAt: a.datetime().required(),
+
+      submittedForReviewByUserId: a.string(),
+      submittedForReviewByName: a.string(),
+      submittedForReviewAt: a.datetime(),
+
+      validatedByUserId: a.string(),
+      validatedByName: a.string(),
+      validatedByRole: a.string(),
+      validatedAt: a.datetime(),
+
+      publishedByUserId: a.string(),
+      publishedByName: a.string(),
+      publishedAt: a.datetime(),
+
+      // Protocolo de revisión por error (Nivel 2/3 -> clonación vN+1)
+      revisionRequestStatus: a.ref('ReportRevisionStatus').required(),
+      revisionRequestedByUserId: a.string(),
+      revisionRequestedByName: a.string(),
+      revisionRequestedAt: a.datetime(),
+      revisionReason: a.string(),
+      revisionReviewedByUserId: a.string(),
+      revisionReviewedByName: a.string(),
+      revisionReviewedAt: a.datetime(),
+      revisionReviewNote: a.string(),
+    })
+    .secondaryIndexes((index) => [
+      index('departmentSlug').sortKeys(['periodYear', 'periodMonth']).name('financeByDeptPeriod'),
+      index('reportGroupId').sortKeys(['versionNumber']).name('financeByReportGroup'),
+      index('churchId').sortKeys(['governanceLevel']).name('financeByChurchGovernance'),
+    ])
+    .disableOperations(['queries', 'mutations', 'subscriptions'])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+
+  DepartmentActivityReport: a
+    .model({
+      churchId: a.string().required(),
+      departmentId: a.string().required(),
+      departmentSlug: a.string().required(),
+      departmentName: a.string().required(),
+      periodYear: a.integer().required(),
+      periodMonth: a.integer().required(),
+      activityDate: a.date().required(),
+      activityTitle: a.string().required(),
+      activityType: a.string().required(),
+      reportCode: a.string().required(),
+
+      // Cadena de versiones inmutables (v1, v2, v3...)
+      reportGroupId: a.string().required(),
+      versionNumber: a.integer().required(),
+      previousVersionId: a.string(),
+      isLatestInGroup: a.boolean().required(),
+      governanceLevel: a.ref('ReportGovernanceLevel').required(),
+
+      // Indicadores indexables para consolidados y filtros
+      totalAttendance: a.integer().required(),
+      newConvertsCount: a.integer().required(),
+      reconciliationsCount: a.integer().required(),
+      baptizedCount: a.integer().required(),
+      totalExpensesHnl: a.float().required(),
+      pendingFollowUpsCount: a.integer().required(),
+
+      // Payload estructurado de las 9 Secciones del Informe de Actividades
+      sectionsJson: a.string().required(),
+
+      // Huella inmutable y criptográfica
+      integrityHash: a.string(),
+      createdByUserId: a.string().required(),
+      createdByName: a.string().required(),
+      createdByRole: a.string().required(),
+      createdAt: a.datetime().required(),
+      updatedAt: a.datetime().required(),
+
+      submittedForReviewByUserId: a.string(),
+      submittedForReviewByName: a.string(),
+      submittedForReviewAt: a.datetime(),
+
+      validatedByUserId: a.string(),
+      validatedByName: a.string(),
+      validatedByRole: a.string(),
+      validatedAt: a.datetime(),
+
+      publishedByUserId: a.string(),
+      publishedByName: a.string(),
+      publishedAt: a.datetime(),
+
+      // Protocolo de revisión por error
+      revisionRequestStatus: a.ref('ReportRevisionStatus').required(),
+      revisionRequestedByUserId: a.string(),
+      revisionRequestedByName: a.string(),
+      revisionRequestedAt: a.datetime(),
+      revisionReason: a.string(),
+      revisionReviewedByUserId: a.string(),
+      revisionReviewedByName: a.string(),
+      revisionReviewedAt: a.datetime(),
+      revisionReviewNote: a.string(),
+    })
+    .secondaryIndexes((index) => [
+      index('departmentSlug').sortKeys(['activityDate']).name('activityByDeptDate'),
+      index('reportGroupId').sortKeys(['versionNumber']).name('activityByReportGroup'),
+      index('churchId').sortKeys(['governanceLevel']).name('activityByChurchGovernance'),
+    ])
+    .disableOperations(['queries', 'mutations', 'subscriptions'])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+
+  ReportDraftSuggestion: a
+    .model({
+      reportId: a.string().required(),
+      reportType: a.ref('ReportDomainType').required(),
+      reportGroupId: a.string().required(),
+      departmentSlug: a.string().required(),
+      authorUserId: a.string().required(),
+      authorName: a.string().required(),
+      authorRole: a.string().required(),
+      comment: a.string().required(),
+      resolved: a.boolean().required(),
+      resolvedByName: a.string(),
+      resolvedAt: a.datetime(),
+      createdAt: a.datetime().required(),
+    })
+    .secondaryIndexes((index) => [
+      index('reportId').sortKeys(['createdAt']).name('suggestionsByReport'),
+    ])
+    .disableOperations(['queries', 'mutations', 'subscriptions'])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+
+  ReportAuditEvent: a
+    .model({
+      churchId: a.string().required(),
+      reportId: a.string().required(),
+      reportType: a.ref('ReportDomainType').required(),
+      reportGroupId: a.string().required(),
+      departmentSlug: a.string().required(),
+      versionNumber: a.integer().required(),
+      action: a.string().required(),
+      actorUserId: a.string().required(),
+      actorName: a.string().required(),
+      actorRole: a.string().required(),
+      details: a.string(),
+      createdAt: a.datetime().required(),
+    })
+    .secondaryIndexes((index) => [
+      index('reportGroupId').sortKeys(['createdAt']).name('auditByReportGroup'),
+    ])
+    .disableOperations(['queries', 'mutations', 'subscriptions'])
+    .authorization((allow) => [allow.groups(['SA', 'ADM', 'AUD']).to(['read'])]),
+
+  GovernanceOperationResult: a.customType({
+    ok: a.boolean().required(),
+    dataJson: a.string(),
+    message: a.string().required(),
+  }),
+
+  financeGovernanceQuery: a
+    .query()
+    .arguments({
+      action: a.string().required(),
+      paramsJson: a.string(),
+    })
+    .returns(a.ref('GovernanceOperationResult'))
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(financeAdmin)),
+
+  financeGovernanceMutation: a
+    .mutation()
+    .arguments({
+      action: a.string().required(),
+      payloadJson: a.string().required(),
+    })
+    .returns(a.ref('GovernanceOperationResult'))
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(financeAdmin)),
+
+  activityGovernanceQuery: a
+    .query()
+    .arguments({
+      action: a.string().required(),
+      paramsJson: a.string(),
+    })
+    .returns(a.ref('GovernanceOperationResult'))
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(activityAdmin)),
+
+  activityGovernanceMutation: a
+    .mutation()
+    .arguments({
+      action: a.string().required(),
+      payloadJson: a.string().required(),
+    })
+    .returns(a.ref('GovernanceOperationResult'))
+    .authorization((allow) => [allow.authenticated()])
+    .handler(a.handler.function(activityAdmin)),
+
+
+
 });
 
 export type Schema = ClientSchema<typeof schema>;

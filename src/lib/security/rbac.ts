@@ -1,4 +1,3 @@
-
 export type BaseRole = 'SA' | 'ADM' | 'LIDER' | 'OP' | 'AUD' | 'MIEM';
 
 export const BASE_ROLE_META: Record<
@@ -20,25 +19,25 @@ export const BASE_ROLE_META: Record<
   LIDER: {
     label: 'Líder de Ministerio',
     shortLabel: 'LIDER',
-    description: 'Valida/publica finanzas de su departamento, crea informes de actividades y noticias.',
+    description: 'Revisa, comenta, valida y publica informes financieros y de actividades de su departamento, además de noticias.',
     requiresDepartment: true,
   },
   OP: {
     label: 'Operativo Departamental',
     shortLabel: 'OP',
-    description: 'Opera dentro de su departamento según capacidades transversales asignadas.',
+    description: 'Opera dentro de su departamento según capacidades transversales asignadas y envía borradores a revisión.',
     requiresDepartment: true,
   },
   AUD: {
     label: 'Auditor (Solo Lectura)',
     shortLabel: 'AUD',
-    description: 'Supervisión de solo lectura sobre perfiles, libros financieros y bitácora de seguridad.',
+    description: 'Supervisión de solo lectura sobre perfiles, libros financieros, informes y bitácora de seguridad.',
     requiresDepartment: false,
   },
   MIEM: {
     label: 'Miembro Autorizado',
     shortLabel: 'MIEM',
-    description: 'Lectura de informes publicados; sin acceso a borradores ni libros internos.',
+    description: 'Lectura de informes oficiales publicados en Nivel 3; sin acceso a borradores ni libros internos.',
     requiresDepartment: false,
   },
 };
@@ -81,6 +80,17 @@ export interface RolePermissions {
   canUploadFiles: boolean;
   canManageOriginalFiles: boolean;
   canDeleteOriginalFiles: boolean;
+  // Permisos de Gobernanza en 3 Niveles — Módulos 3 y 4 (aditivos)
+  canAccessFinanceWorkspace: boolean;
+  canAccessActivitiesWorkspace: boolean;
+  canSendFinanceToReview: boolean;
+  canSendActivityToReview: boolean;
+  canValidateOrPublishActivity: boolean;
+  canCommentDepartmentReports: boolean;
+  canRequestReportRevision: boolean;
+  canResolveReportRevision: boolean;
+  canPublishReportsLevel3: boolean;
+  canViewAllDepartmentsActivities: boolean;
   sessionTimeoutMinutes: number;
 }
 
@@ -124,7 +134,7 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
 
     // Finanzas con Segregación de Funciones (SoD)
     canCreateFinanceDraft: deptWritable && isOP && ctx.capabilities.finance,
-    canValidateOrPublishFinance: !isReadOnlyLock && (isADM || (deptWritable && isLider)),
+    canValidateOrPublishFinance: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canViewAllDepartmentsFinance: isSA || isADM || isAUD,
     canViewDetailedFinanceLedger: isSA || isADM || isAUD || isLider || (isOP && ctx.capabilities.finance),
     canManageDonationInbox: deptWritable && (isOP || isLider) && ctx.capabilities.generalTreasury,
@@ -143,6 +153,21 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
       (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
     canManageOriginalFiles: !isReadOnlyLock && (isSA || isADM),
     canDeleteOriginalFiles: !isReadOnlyLock && (isSA || isADM),
+
+    // Gobernanza en 3 Niveles — Módulos 3 (Finanzas) y 4 (Actividades)
+    // Todos los usuarios autenticados acceden a Nivel 3 (Publicados); Niveles 1 y 2 se aíslan por departamento
+    canAccessFinanceWorkspace: true,
+    canAccessActivitiesWorkspace: true,
+    canSendFinanceToReview: deptWritable && isOP && ctx.capabilities.finance,
+    canSendActivityToReview: deptWritable && isOP && ctx.capabilities.activities,
+    canValidateOrPublishActivity: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
+    canCommentDepartmentReports: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
+    canRequestReportRevision:
+      deptWritable &&
+      (isLider || (isOP && (ctx.capabilities.finance || ctx.capabilities.activities))),
+    canResolveReportRevision: !isReadOnlyLock && (isSA || isADM),
+    canPublishReportsLevel3: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
+    canViewAllDepartmentsActivities: isSA || isADM || isAUD,
 
     // Caducidad por inactividad
     sessionTimeoutMinutes: isSA || isADM ? 15 : 30,
