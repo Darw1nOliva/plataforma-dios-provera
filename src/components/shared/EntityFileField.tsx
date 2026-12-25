@@ -45,6 +45,29 @@ import {
   type StoredFileItem,
 } from '@/lib/files/types';
 
+const STATIC_IMAGE_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+\.(png|jpe?g|webp|svg|ico)$/i;
+
+function normalizeSafeStaticImagePath(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('/') && !/^public\//i.test(trimmed)) {
+    return null;
+  }
+  const normalized = /^\/?public\//i.test(trimmed)
+    ? `/${trimmed.replace(/^\/?public\//i, '')}`
+    : trimmed;
+
+  if (
+    normalized.startsWith('//') ||
+    normalized.includes('//') ||
+    normalized.includes('..') ||
+    !STATIC_IMAGE_PATH_REGEX.test(normalized)
+  ) {
+    return null;
+  }
+  return normalized;
+}
+
 export interface EntityFileSelection {
   fileId: string | null;
   storageKey: string | null;
@@ -63,6 +86,7 @@ export interface EntityFileFieldProps {
   onChange: (next: EntityFileSelection) => void;
   allowedCategories: FileCategory[];
   allowExternalUrl?: boolean;
+  allowStaticLocalPath?: boolean;
   externalUrlPlaceholder?: string;
   defaultUploadVisibility?: FileVisibility;
   publicPortalField?: boolean;
@@ -85,6 +109,7 @@ export function EntityFileField({
   onChange,
   allowedCategories,
   allowExternalUrl = false,
+  allowStaticLocalPath = false,
   externalUrlPlaceholder = 'Opcional: https://dominio-seguro.org/recurso.webp',
   defaultUploadVisibility = 'PRIVATE',
   publicPortalField = false,
@@ -184,6 +209,22 @@ export function EntityFileField({
     let cancelled = false;
 
     void (async () => {
+      const normalizedStatic =
+        allowStaticLocalPath && externalUrl
+          ? normalizeSafeStaticImagePath(externalUrl)
+          : null;
+      if (normalizedStatic) {
+        if (!cancelled) {
+          setResolvedState({
+            selectionKey,
+            url: normalizedStatic,
+            label: normalizedStatic,
+            visibility: 'PUBLIC_PORTAL',
+          });
+        }
+        return;
+      }
+
       if (fileId) {
         const accessRes = await getSignedFileAccessUrl(fileId, 'PREVIEW');
         if (cancelled) return;
@@ -234,7 +275,7 @@ export function EntityFileField({
     return () => {
       cancelled = true;
     };
-  }, [selectionKey, fileId, storageKey, externalUrl]);
+  }, [selectionKey, fileId, storageKey, externalUrl, allowStaticLocalPath]);
 
   const loadLibrary = useCallback(
     async (options?: { append?: boolean; cursor?: string | null }) => {
@@ -420,8 +461,14 @@ export function EntityFileField({
     }
   };
 
+  const isStaticLocalSelection =
+    allowStaticLocalPath && externalUrl.length > 0 && Boolean(normalizeSafeStaticImagePath(externalUrl));
+
   const externalUrlInvalid =
-    allowExternalUrl && externalUrl.length > 0 && !isValidHttpsExternalUrl(externalUrl);
+    allowExternalUrl &&
+    externalUrl.length > 0 &&
+    !isStaticLocalSelection &&
+    !isValidHttpsExternalUrl(externalUrl);
 
   const showPrivateWarning =
     publicPortalField && Boolean(fileId) && resolvedVisibility === 'PRIVATE';
@@ -551,6 +598,11 @@ export function EntityFileField({
                   <span className="px-1.5 py-0.5 rounded bg-tinta2 border border-linea text-warm">
                     S3 heredado
                   </span>
+                ) : isStaticLocalSelection ? (
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 [[data-theme=light]_&]:text-emerald-800 inline-flex items-center gap-1">
+                    <Globe className="w-2.5 h-2.5" />
+                    Activo estático CDN
+                  </span>
                 ) : (
                   <span className="px-1.5 py-0.5 rounded bg-tinta2 border border-linea text-warm inline-flex items-center gap-1">
                     <Link2 className="w-2.5 h-2.5" />
@@ -632,7 +684,7 @@ export function EntityFileField({
       {allowExternalUrl && (
         <div className="space-y-1">
           <input
-            type="url"
+            type={allowStaticLocalPath ? 'text' : 'url'}
             disabled={disabled || uploading}
             value={externalUrl}
             onChange={(ev) => {
@@ -660,7 +712,9 @@ export function EntityFileField({
           />
           {externalUrlInvalid && (
             <p className="text-[11px] text-rose-400 [[data-theme=light]_&]:text-rose-700">
-              La URL externa debe usar <code>https://</code> y apuntar a un dominio público válido.
+              {allowStaticLocalPath
+                ? 'Ingresa una ruta estática válida (ej. public/logo.png o /logo.png) o una URL pública con https://.'
+                : 'La URL externa debe usar https:// y apuntar a un dominio público válido.'}
             </p>
           )}
         </div>

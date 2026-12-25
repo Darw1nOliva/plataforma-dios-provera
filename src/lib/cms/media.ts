@@ -4,6 +4,7 @@ import { isValidHttpsExternalUrl } from '@/lib/files/fileValidation';
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB estricto
+const STATIC_IMAGE_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+\.(png|jpe?g|webp|svg|ico)$/i;
 
 export type MediaFolder = 'branding' | 'leadership' | 'ministries';
 
@@ -13,6 +14,31 @@ export type MediaFolder = 'branding' | 'leadership' | 'ministries';
  */
 export function isValidHttpsUrl(rawUrl: string): boolean {
   return isValidHttpsExternalUrl(rawUrl);
+}
+
+/**
+ * Valida y normaliza rutas de activos estáticos del repositorio (`public/logo.png` -> `/logo.png`),
+ * bloqueando path traversal (`..`), redirecciones protocol-relative (`//`) y extensiones no gráficas.
+ */
+export function normalizeSafeStaticImagePath(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith('/') && !/^public\//i.test(trimmed)) {
+    return null;
+  }
+  const normalized = /^\/?public\//i.test(trimmed)
+    ? `/${trimmed.replace(/^\/?public\//i, '')}`
+    : trimmed;
+
+  if (
+    normalized.startsWith('//') ||
+    normalized.includes('//') ||
+    normalized.includes('..') ||
+    !STATIC_IMAGE_PATH_REGEX.test(normalized)
+  ) {
+    return null;
+  }
+  return normalized;
 }
 
 export function buildWhatsappHref(rawPhone: string, message?: string): string | null {
@@ -107,7 +133,7 @@ export async function uploadSanitizedImage(
  * Resolución unificada y retrocompatible:
  * 1) `fileId` del Administrador de Archivos.
  * 2) `key` heredada (`media-clean/*` o `public-media/*`).
- * 3) `url` externa validada anti-SSRF (`https://`).
+ * 3) Activo estático local (`/logo.png`) o `url` externa validada anti-SSRF (`https://`).
  */
 export async function resolveMediaUrl(params: {
   fileId?: string | null;
@@ -115,6 +141,13 @@ export async function resolveMediaUrl(params: {
   url?: string | null;
   preferAuthenticated?: boolean;
 }): Promise<string | null> {
+  if (!params.fileId && !params.key && params.url) {
+    const safeStatic = normalizeSafeStaticImagePath(params.url);
+    if (safeStatic) {
+      return safeStatic;
+    }
+  }
+
   return resolveEntityMediaUrl({
     fileId: params.fileId ?? null,
     storageKey: params.key ?? null,

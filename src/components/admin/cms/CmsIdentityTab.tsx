@@ -483,8 +483,7 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
             />
           </div>
 
-          {/* Logotipo Institucional integrado con la Biblioteca Centralizada y activos estáticos */}
-          <EntityFileField
+         <EntityFileField
             label="Logotipo Institucional"
             helperText="Selecciona de la biblioteca, sube SVG/JPG/PNG/WebP o indica una ruta estática local (ej. public/logo.png o /logo.png) o URL https://."
             value={{
@@ -499,13 +498,14 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
             }}
             allowedCategories={['IMAGE']}
             allowExternalUrl
+            allowStaticLocalPath
             externalUrlPlaceholder="Ej. public/logo.png, /logo.png o https://..."
             defaultUploadVisibility="PUBLIC_PORTAL"
             publicPortalField
             removeButtonLabel="Quitar imagen"
             disabled={saving}
           />
-
+          
           {/* Selector de Lema Principal */}
           <div className="rounded-2xl p-4 bg-charcoal border border-linea space-y-3">
             <div className="flex items-center gap-2">
