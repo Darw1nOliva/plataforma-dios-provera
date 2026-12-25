@@ -12,7 +12,6 @@ import {
   Building2,
   Globe,
   Layers,
-  Newspaper,
   DollarSign,
   ClipboardList,
 } from 'lucide-react';
@@ -31,7 +30,6 @@ export default function AdminDashboardPage() {
   const isReadOnlyAuditor = session.baseRole === 'AUD';
   const canViewUsers = session.permissions.canAccessUsersModule || isReadOnlyAuditor;
   const canManageFullCms = session.permissions.canManageCMS;
-  const canManageNewsOnly = !canManageFullCms && session.permissions.canManageNews;
   const canAccessFinanceModule =
     session.permissions.canCreateFinanceDraft ||
     session.permissions.canValidateOrPublishFinance ||
@@ -187,27 +185,6 @@ export default function AdminDashboardPage() {
           </ViewTransitionLink>
         )}
 
-        {canManageNewsOnly && (
-          <ViewTransitionLink
-            href="/admin/cms?tab=noticias"
-            className="editorial-card rounded-3xl p-6 flex flex-col justify-between gap-4 group"
-          >
-            <div className="space-y-2">
-              <div className="w-10 h-10 rounded-2xl bg-accent-soft text-accent border border-accent flex items-center justify-center">
-                <Newspaper className="w-5 h-5" />
-              </div>
-              <h2 className="font-serif text-2xl text-crema">Noticias y Próximos Eventos</h2>
-              <p className="text-xs text-muted leading-relaxed">
-                Publica noticias, avisos y eventos especiales de tu ministerio directamente en el
-                Portal Público con autoría verificada.
-              </p>
-            </div>
-            <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">
-              Publicar noticia o evento <ArrowRight className="w-3.5 h-3.5" />
-            </span>
-          </ViewTransitionLink>
-        )}
-
         {deptSlug && (session.baseRole === 'LIDER' || session.baseRole === 'OP') && (
           <ViewTransitionLink
             href={`/admin/ministerios/${deptSlug}`}
@@ -220,7 +197,7 @@ export default function AdminDashboardPage() {
               <h2 className="font-serif text-2xl text-crema">Subpágina Departamental</h2>
               <p className="text-xs text-muted leading-relaxed">
                 Consulta la directiva vigente de <strong>{session.departmentId}</strong>, su
-                historial y los espacios operativos (✦ FIN, ✦ ACT, ✦ MED, ✦ TES-G).
+                historial y sus espacios operativos departamentales (✦ FIN y ✦ ACT).
               </p>
             </div>
             <span className="text-xs font-semibold text-accent inline-flex items-center gap-1.5 group-hover:translate-x-1 transition">

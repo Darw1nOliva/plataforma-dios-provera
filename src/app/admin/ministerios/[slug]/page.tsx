@@ -9,8 +9,6 @@ import {
   History,
   DollarSign,
   ClipboardList,
-  Newspaper,
-  HandHeart,
   Lock,
   CheckCircle2,
   CalendarClock,
@@ -246,11 +244,11 @@ export default function MinistryDepartmentSubpage() {
           El ministerio solicitado no existe o aún no ha sido registrado en el catálogo oficial.
         </p>
         <ViewTransitionLink
-          href="/admin/cms?tab=ministerios"
+          href={session.permissions.canManageMinistries ? '/admin/cms?tab=ministerios' : '/admin'}
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-accent text-white text-xs font-semibold"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Ir a Ministerios y Departamentos
+          Volver
         </ViewTransitionLink>
       </section>
     );
@@ -299,14 +297,20 @@ export default function MinistryDepartmentSubpage() {
     status: 'ACTIVE',
   };
 
+  const departmentRef = {
+    departmentId: ministry.id,
+    departmentSlug: ministry.slug,
+    departmentName: ministry.name,
+  };
+
   const canAccessDeptFinanceContainer =
     !isArchived &&
-    DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
+    DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, departmentRef) &&
     (session.baseRole !== 'OP' || session.capabilities.finance);
 
   const canAccessDeptActivitiesContainer =
     !isArchived &&
-    DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, ministry.slug) &&
+    DepartmentalGovernancePolicy.canAccessDepartmentContainer(governanceActor, departmentRef) &&
     (session.baseRole !== 'OP' || session.capabilities.activities);
 
   const activeBoard = boardTerms.find((t) => t.status === 'ACTIVE');
@@ -340,26 +344,6 @@ export default function MinistryDepartmentSubpage() {
       actionLabel: canAccessDeptActivitiesContainer
         ? 'Abrir Actividades del Departamento'
         : 'Ver Informes Publicados (Nivel 3)',
-    },
-    {
-      code: '✦ MED',
-      title: 'Noticias, Avisos y Recursos Canva',
-      icon: Newspaper,
-      enabled: !isArchived && session.permissions.canManageNews,
-      description:
-        'Publica comunicados y eventos especiales de este ministerio directamente en el Portal Público.',
-      actionHref: '/admin/cms?tab=noticias',
-      actionLabel: 'Publicar en Noticias (2.6)',
-    },
-    {
-      code: '✦ TES-G',
-      title: 'Bandeja de Donaciones',
-      icon: HandHeart,
-      enabled: !isArchived && session.permissions.canManageDonationInbox,
-      description:
-        'Espacio reservado para seguimiento de avisos y ofrendas asignadas cuando el módulo de Tesorería esté habilitado.',
-      actionHref: null,
-      actionLabel: 'Bandeja Tesorería (Próxima Fase)',
     },
   ];
 
@@ -430,12 +414,12 @@ export default function MinistryDepartmentSubpage() {
         </div>
       </div>
 
-      {/* Espacios preparados para ✦ FIN, ✦ ACT, ✦ MED y ✦ TES-G */}
+      {/* Espacios Operativos Exclusivos del Departamento (✦ FIN y ✦ ACT) */}
       <div className="space-y-3">
         <h2 className="font-serif text-2xl text-crema">
           Espacios Operativos del Departamento (Matriz v2.0)
         </h2>
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {moduleSlots.map((slot) => {
             const Icon = slot.icon;
             return (
@@ -539,21 +523,11 @@ export default function MinistryDepartmentSubpage() {
           )}
         </div>
 
-        {/* Comunicados recientes del departamento */}
+        {/* Comunicados recientes del departamento (solo lectura institucional) */}
         <div className="lg:col-span-6 editorial-card-static rounded-3xl p-6 space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-accent" />
-              <h2 className="font-serif text-2xl text-crema">Noticias del Departamento</h2>
-            </div>
-            {!isArchived && session.permissions.canManageNews && (
-              <ViewTransitionLink
-                href="/admin/cms?tab=noticias"
-                className="text-xs font-semibold text-accent hover:underline"
-              >
-                + Publicar
-              </ViewTransitionLink>
-            )}
+          <div className="flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-accent" />
+            <h2 className="font-serif text-2xl text-crema">Noticias del Departamento</h2>
           </div>
 
           {deptNews.length === 0 ? (
@@ -586,4 +560,3 @@ export default function MinistryDepartmentSubpage() {
     </section>
   );
 }
-

@@ -5,6 +5,7 @@ import { cmsAdmin } from '../functions/cms-admin/resource';
 import { fileManager } from '../functions/file-manager/resource';
 import { financeAdmin } from '../functions/finance-admin/resource';
 import { activityAdmin } from '../functions/activity-admin/resource';
+
 const schema = a.schema({
   // Perfil institucional y permisos transversales v2.0 verificados en servidor
   // Zero Trust: toda creación/modificación ocurre exclusivamente vía Lambdas autorizadas
@@ -33,7 +34,7 @@ const schema = a.schema({
       allow.groups(['SA', 'ADM']).to(['read']),
     ]),
 
-// Bitácora Global de Ciberseguridad (INMUTABLE: solo lectura directa exclusiva para SA)
+  // Bitácora Global de Ciberseguridad (INMUTABLE: solo lectura directa exclusiva para SA)
   SecurityAuditLog: a
     .model({
       timestamp: a.datetime().required(),
@@ -348,7 +349,7 @@ const schema = a.schema({
   listFileFolders: a
     .query()
     .returns(a.ref('FileFolderListResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   listStoredFiles: a
@@ -364,7 +365,7 @@ const schema = a.schema({
       nextToken: a.string(),
     })
     .returns(a.ref('FileListResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   getFileAccessUrl: a
@@ -374,7 +375,7 @@ const schema = a.schema({
       disposition: a.string(),
     })
     .returns(a.ref('FileAccessUrlResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   resolvePublicFile: a
@@ -393,7 +394,7 @@ const schema = a.schema({
       parentFolderId: a.string(),
     })
     .returns(a.ref('FileFolderMutationResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   renameFileFolder: a
@@ -426,7 +427,7 @@ const schema = a.schema({
       visibility: a.string(),
     })
     .returns(a.ref('FileUploadInitResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   finalizeFileUpload: a
@@ -435,7 +436,7 @@ const schema = a.schema({
       fileId: a.id().required(),
     })
     .returns(a.ref('FileMutationResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   initFileReplace: a
@@ -492,7 +493,7 @@ const schema = a.schema({
       fileId: a.string(),
     })
     .returns(a.ref('FileMutationResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(fileManager)),
 
   // =========================================================
@@ -542,7 +543,7 @@ const schema = a.schema({
       isPinned: a.boolean(),
     })
     .returns(a.ref('CmsActionResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
     .handler(a.handler.function(cmsAdmin)),
 
   updateNewsEventState: a
@@ -553,7 +554,7 @@ const schema = a.schema({
       isPinned: a.boolean(),
     })
     .returns(a.ref('CmsActionResult'))
-    .authorization((allow) => [allow.groups(['SA', 'ADM', 'LIDER', 'OP'])])
+    .authorization((allow) => [allow.groups(['SA', 'ADM'])])
     .handler(a.handler.function(cmsAdmin)),
 
   removeNewsEvent: a
@@ -714,7 +715,7 @@ const schema = a.schema({
     .authorization((allow) => [allow.groups(['SA', 'ADM'])])
     .handler(a.handler.function(userAdmin)),
 
-// =========================================================
+  // =========================================================
   // MÓDULOS 3 Y 4 — GOBERNANZA EN 3 NIVELES (ZERO TRUST)
   // =========================================================
   ReportGovernanceLevel: a.enum(['DRAFT', 'IN_REVIEW', 'VALIDATED', 'PUBLISHED']),
@@ -947,9 +948,6 @@ const schema = a.schema({
     .returns(a.ref('GovernanceOperationResult'))
     .authorization((allow) => [allow.authenticated()])
     .handler(a.handler.function(activityAdmin)),
-
-
-
 });
 
 export type Schema = ClientSchema<typeof schema>;

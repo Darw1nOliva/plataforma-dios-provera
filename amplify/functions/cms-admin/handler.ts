@@ -28,6 +28,8 @@ const ALLOWED_APP_FONTS = new Set([
   'LIBRE_BASKERVILLE',
 ]);
 
+const STATIC_IMAGE_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+\.(png|jpe?g|webp|svg|ico)$/i;
+
 interface AppSyncIdentity {
   sub?: string;
   username?: string;
@@ -97,6 +99,30 @@ function isValidHttpsExternalUrl(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+function normalizeStaticOrHttpsUrl(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+
+  // 1. Ruta estática local del repositorio (public/logo.png o /logo.png -> /logo.png)
+  if (trimmed.startsWith('/') || /^public\//i.test(trimmed)) {
+    const normalized = /^\/?public\//i.test(trimmed)
+      ? `/${trimmed.replace(/^\/?public\//i, '')}`
+      : trimmed;
+
+    if (
+      normalized.startsWith('//') ||
+      normalized.includes('..') ||
+      !STATIC_IMAGE_PATH_REGEX.test(normalized)
+    ) {
+      return null;
+    }
+    return normalized;
+  }
+
+  // 2. URL externa HTTPS estricta (bloqueo SSRF)
+  return isValidHttpsExternalUrl(trimmed) ? trimmed : null;
 }
 
 function isAllowedStorageKey(key: string): boolean {
@@ -204,23 +230,32 @@ async function writeAuditLog(params: {
 }
 
 async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfile | null> {
-  const userId = identity?.sub ?? identity?.claims?.sub ?? '';
+  const candidateIds = Array.from(
+    new Set(
+      [identity?.sub, identity?.claims?.sub, identity?.username]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim())
+    )
+  );
   const claimEmail =
     typeof identity?.claims?.email === 'string'
       ? identity.claims.email.trim().toLowerCase()
       : '';
 
-  if ((!userId && !claimEmail) || !USER_PROFILE_TABLE) return null;
+  if ((candidateIds.length === 0 && !claimEmail) || !USER_PROFILE_TABLE) return null;
 
   let item: Record<string, unknown> | undefined;
-  if (userId) {
+  for (const candidateId of candidateIds) {
     const res = await ddb.send(
       new GetCommand({
         TableName: USER_PROFILE_TABLE,
-        Key: { userId },
+        Key: { userId: candidateId },
       })
     );
-    item = res.Item;
+    if (res.Item) {
+      item = res.Item;
+      break;
+    }
   }
 
   if (!item && claimEmail) {
@@ -254,7 +289,7 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
     if (!fallbackRole) return null;
 
     return {
-      userId: userId || claimEmail,
+      userId: candidateIds[0] || claimEmail,
       churchId: 'MAIN',
       email: claimEmail || 'admin@addiosproveera.org',
       fullName: 'Administrador Institucional',
@@ -274,7 +309,7 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
       : rawStatus;
 
   return {
-    userId: userId || String(item.userId ?? ''),
+    userId: candidateIds[0] || String(item.userId ?? ''),
     churchId:
       typeof item.churchId === 'string' && item.churchId.trim()
         ? item.churchId.trim()
@@ -298,9 +333,9 @@ export const handler = async (event: AppSyncEvent) => {
   const actor = await loadVerifiedActor(event?.identity);
   if (!actor || actor.status !== 'ACTIVE') {
     await writeAuditLog({
-      actorUserId: event?.identity?.sub ?? 'anonymous',
-      actorEmail: event?.identity?.claims?.email ?? 'unknown',
-      actorRole: 'UNKNOWN',
+      actorUserId: event?.identity?.sub ?? event?.identity?.username ?? 'anonymous',
+      actorEmail: actor?.email ?? event?.identity?.claims?.email ?? 'unknown',
+      actorRole: actor?.baseRole ?? 'UNKNOWN',
       action: `CMS_${fieldName || 'UNKNOWN'}`,
       outcome: 'BLOCKED',
       ipAddress,
@@ -313,9 +348,6 @@ export const handler = async (event: AppSyncEvent) => {
   }
 
   const isCentralAdmin = actor.baseRole === 'SA' || actor.baseRole === 'ADM';
-  const isDeptPublisher =
-    (actor.baseRole === 'LIDER' || (actor.baseRole === 'OP' && actor.canMedia)) &&
-    Boolean(actor.departmentId);
 
   // =========================================================
   // 0. GUARDAR IDENTIDAD, LOGOTIPO Y ESTILO (SECCIÓN 2.1)
@@ -386,11 +418,12 @@ export const handler = async (event: AppSyncEvent) => {
       };
     }
 
-    if (rawLogoUrl && !isValidHttpsExternalUrl(rawLogoUrl)) {
+    const normalizedLogoUrl = rawLogoUrl ? normalizeStaticOrHttpsUrl(rawLogoUrl) : null;
+    if (rawLogoUrl && !normalizedLogoUrl) {
       return {
         ok: false,
         message:
-          'La URL externa del logotipo debe iniciar con https:// y apuntar a un dominio público válido.',
+          'La URL del logotipo debe ser una ruta estática válida (ej. public/logo.png o /logo.png) o iniciar con https://.',
       };
     }
 
@@ -423,9 +456,9 @@ export const handler = async (event: AppSyncEvent) => {
       currencyCode: String(existing.currencyCode ?? 'HNL'),
       currencySymbol: String(existing.currencySymbol ?? 'L.'),
       timezone: String(existing.timezone ?? 'America/Tegucigalpa'),
-      logoFileId: rawLogoUrl ? null : resolvedLogoFileId,
-      logoKey: rawLogoUrl ? null : resolvedLogoKey,
-      logoUrl: rawLogoUrl || null,
+      logoFileId: normalizedLogoUrl ? null : resolvedLogoFileId,
+      logoKey: normalizedLogoUrl ? null : resolvedLogoKey,
+      logoUrl: normalizedLogoUrl,
       motto: args.motto ? String(args.motto).trim().slice(0, 240) : null,
       mottoMode,
       nationalMotto: args.nationalMotto ? String(args.nationalMotto).trim().slice(0, 240) : null,
@@ -467,10 +500,10 @@ export const handler = async (event: AppSyncEvent) => {
   }
 
   // =========================================================
-  // 1. PUBLICAR NOTICIA, EVENTO, AVISO O RECURSO CANVA (SECCIÓN 2.6)
+  // 1. PUBLICAR NOTICIA, EVENTO, AVISO O RECURSO CANVA (EXCLUSIVO SA / ADM)
   // =========================================================
   if (fieldName === 'publishNewsEvent') {
-    if (!isCentralAdmin && !isDeptPublisher) {
+    if (!isCentralAdmin) {
       await writeAuditLog({
         actorUserId: actor.userId,
         actorEmail: actor.email,
@@ -478,12 +511,11 @@ export const handler = async (event: AppSyncEvent) => {
         action: 'CMS_PUBLISH_NEWS_DENIED',
         outcome: 'REJECTED',
         ipAddress,
-        details: 'Rol/capacidad insuficiente para publicar noticias o eventos.',
+        details: 'Solo SA o ADM pueden publicar noticias o eventos en el sitio público.',
       });
       return {
         ok: false,
-        message:
-          'No tienes permisos para publicar noticias o eventos (requiere SA, ADM, LIDER o OP con ✦ MED).',
+        message: 'Solo SA o ADM pueden publicar noticias o eventos en el sitio público.',
       };
     }
 
@@ -598,51 +630,6 @@ export const handler = async (event: AppSyncEvent) => {
       resolvedMinistryName = requestedMinistry.name;
     }
 
-    if (!isCentralAdmin) {
-      const actorDeptRef = actor.departmentId ?? '';
-      const actorMinistry = await resolveMinistryRecord(actorDeptRef);
-
-      if (!actorMinistry || actorMinistry.status === 'ARCHIVED') {
-        await writeAuditLog({
-          actorUserId: actor.userId,
-          actorEmail: actor.email,
-          actorRole: actor.baseRole,
-          action: 'CMS_DEPT_INVALID_BLOCKED',
-          outcome: 'BLOCKED',
-          ipAddress,
-          details: `Departamento asignado inexistente o archivado (${actorDeptRef || 'vacío'}).`,
-        });
-        return {
-          ok: false,
-          message:
-            'Tu ministerio o departamento asignado no está activo o no fue encontrado en el catálogo.',
-        };
-      }
-
-      if (resolvedMinistryId && resolvedMinistryId !== actorMinistry.id) {
-        await writeAuditLog({
-          actorUserId: actor.userId,
-          actorEmail: actor.email,
-          actorRole: actor.baseRole,
-          action: 'CMS_DEPT_SPOOF_BLOCKED',
-          outcome: 'BLOCKED',
-          ipAddress,
-          details: `Intento de publicar bajo ministerio ID "${resolvedMinistryId}" siendo de "${actorMinistry.id}" (${actorMinistry.name}).`,
-        });
-        return {
-          ok: false,
-          message:
-            'Solo puedes publicar noticias o eventos correspondientes a tu propio ministerio o departamento.',
-        };
-      }
-
-      resolvedMinistryId = actorMinistry.id;
-      resolvedMinistryName = actorMinistry.name;
-    }
-
-    const canPinNotice = isCentralAdmin || actor.baseRole === 'LIDER';
-    const finalPinned = canPinNotice ? requestedPin : false;
-
     const nowIso = new Date().toISOString();
     const newsId = randomUUID();
 
@@ -663,7 +650,7 @@ export const handler = async (event: AppSyncEvent) => {
           imageUrl: resolvedImageUrl,
           attachmentFileId: resolvedAttachmentFileId,
           canvaUrl: resolvedCanvaUrl,
-          isPinned: finalPinned,
+          isPinned: requestedPin,
           status: 'PUBLISHED',
           authorUserId: actor.userId,
           authorName: actor.fullName,
@@ -729,9 +716,25 @@ export const handler = async (event: AppSyncEvent) => {
   }
 
   // =========================================================
-  // 2. ACTUALIZAR ESTADO / FIJADO DE NOTICIA (SECCIÓN 2.6)
+  // 2. ACTUALIZAR ESTADO / FIJADO DE NOTICIA (EXCLUSIVO SA / ADM)
   // =========================================================
   if (fieldName === 'updateNewsEventState') {
+    if (!isCentralAdmin) {
+      await writeAuditLog({
+        actorUserId: actor.userId,
+        actorEmail: actor.email,
+        actorRole: actor.baseRole,
+        action: 'CMS_UPDATE_NEWS_DENIED',
+        outcome: 'REJECTED',
+        ipAddress,
+        details: 'Solo SA o ADM pueden modificar el estado de una publicación.',
+      });
+      return {
+        ok: false,
+        message: 'Solo SA o ADM pueden modificar esta publicación.',
+      };
+    }
+
     const newsId = String(args.newsId ?? '').trim();
     if (!newsId) return { ok: false, message: 'Identificador de publicación requerido.' };
 
@@ -746,47 +749,13 @@ export const handler = async (event: AppSyncEvent) => {
       return { ok: false, message: 'La publicación solicitada no existe.' };
     }
 
-    let sameDept = false;
-    if (!isCentralAdmin && isDeptPublisher && actor.departmentId) {
-      const actorMinistry = await resolveMinistryRecord(actor.departmentId);
-      if (actorMinistry && actorMinistry.status !== 'ARCHIVED') {
-        const existingMinistryId = existing.ministryId ? String(existing.ministryId).trim() : '';
-        if (existingMinistryId) {
-          sameDept = existingMinistryId === actorMinistry.id;
-        } else if (existing.ministryName) {
-          sameDept =
-            slugifyDept(String(existing.ministryName)) === slugifyDept(actorMinistry.name);
-        }
-      }
-    }
-
-    if (!isCentralAdmin && !(isDeptPublisher && sameDept)) {
-      await writeAuditLog({
-        actorUserId: actor.userId,
-        actorEmail: actor.email,
-        actorRole: actor.baseRole,
-        action: 'CMS_UPDATE_NEWS_DENIED',
-        targetResource: newsId,
-        outcome: 'REJECTED',
-        ipAddress,
-        details: 'Intento no autorizado de modificar estado de publicación.',
-      });
-      return {
-        ok: false,
-        message: 'No tienes permisos para modificar esta publicación.',
-      };
-    }
-
     const nextStatus =
       args.status === 'PUBLISHED' || args.status === 'ARCHIVED'
         ? String(args.status)
         : String(existing.status ?? 'PUBLISHED');
 
-    const canPinNotice = isCentralAdmin || actor.baseRole === 'LIDER';
     const nextPinned =
-      typeof args.isPinned === 'boolean' && canPinNotice
-        ? args.isPinned
-        : Boolean(existing.isPinned);
+      typeof args.isPinned === 'boolean' ? args.isPinned : Boolean(existing.isPinned);
 
     const nowIso = new Date().toISOString();
     await ddb.send(
@@ -822,7 +791,7 @@ export const handler = async (event: AppSyncEvent) => {
   }
 
   // =========================================================
-  // 3. ELIMINAR NOTICIA (SOLO SA / ADM)
+  // 3. ELIMINAR NOTICIA (EXCLUSIVO SA / ADM)
   // =========================================================
   if (fieldName === 'removeNewsEvent' || fieldName === 'deleteNewsEvent') {
     if (!isCentralAdmin) {

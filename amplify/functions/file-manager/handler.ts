@@ -326,25 +326,35 @@ async function writeAuditLog(entry: {
     })
   );
 }
+
 async function loadVerifiedActor(identity?: AppSyncIdentity | null): Promise<ActorContext | null> {
-  const userId = identity?.sub ?? identity?.claims?.sub ?? '';
+  const candidateIds = Array.from(
+    new Set(
+      [identity?.sub, identity?.claims?.sub, identity?.username]
+        .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+        .map((v) => v.trim())
+    )
+  );
   const claimEmail =
     typeof identity?.claims?.email === 'string'
       ? identity.claims.email.trim().toLowerCase()
       : '';
 
-  if ((!userId && !claimEmail) || !USER_PROFILE_TABLE) return null;
+  if ((candidateIds.length === 0 && !claimEmail) || !USER_PROFILE_TABLE) return null;
 
-  // 1. Búsqueda primaria O(1) por sub de Cognito
+  // 1. Búsqueda primaria O(1) por sub / username de Cognito
   let item: Record<string, unknown> | undefined;
-  if (userId) {
+  for (const candidateId of candidateIds) {
     const res = await ddb.send(
       new GetCommand({
         TableName: USER_PROFILE_TABLE,
-        Key: { userId },
+        Key: { userId: candidateId },
       })
     );
-    item = res.Item;
+    if (res.Item) {
+      item = res.Item;
+      break;
+    }
   }
 
   // 2. Respaldo por correo verificado (si el perfil fue pre-creado antes de vincular el sub)
@@ -380,7 +390,7 @@ async function loadVerifiedActor(identity?: AppSyncIdentity | null): Promise<Act
     if (!fallbackRole) return null;
 
     return {
-      userId: userId || claimEmail,
+      userId: candidateIds[0] || claimEmail,
       email: claimEmail || 'admin@addiosproveera.org',
       fullName: 'Administrador Institucional',
       baseRole: fallbackRole,
@@ -399,14 +409,13 @@ async function loadVerifiedActor(identity?: AppSyncIdentity | null): Promise<Act
   const resolvedRole = (item.baseRole as BaseRole) ?? 'MIEM';
   const rawStatus = (item.status as ActorContext['status']) ?? 'ACTIVE';
 
-  // Permite operar a SA/ADM autenticados si aún figuran en FIRST_LOGIN; bloquea DISABLED/SUSPENDED
-  const effectiveStatus =
-    rawStatus === 'FIRST_LOGIN' && (resolvedRole === 'SA' || resolvedRole === 'ADM')
-      ? 'ACTIVE'
-      : rawStatus;
+  // Cognito User Pool solo emite JWT a usuarios CONFIRMED con MFA verificado;
+  // únicamente 'DISABLED' representa una cuenta revocada/inactiva.
+  const effectiveStatus: ActorContext['status'] =
+    rawStatus === 'DISABLED' ? 'DISABLED' : 'ACTIVE';
 
   return {
-    userId: userId || String(item.userId ?? ''),
+    userId: candidateIds[0] || String(item.userId ?? ''),
     email: String(item.email ?? claimEmail ?? 'desconocido@addiosproveera.org'),
     fullName: String(item.fullName ?? 'Usuario Institucional'),
     baseRole: resolvedRole,
@@ -416,6 +425,7 @@ async function loadVerifiedActor(identity?: AppSyncIdentity | null): Promise<Act
     status: effectiveStatus,
   };
 }
+
 // ============================================================================
 // VALIDACIÓN Y SANITIZACIÓN DE CONTENIDO REAL (IMÁGENES, SVG, PDF, CSV)
 // ============================================================================
@@ -777,13 +787,15 @@ export const handler = async (event: AppSyncEvent) => {
   const actor = await loadVerifiedActor(event?.identity);
   if (!actor || actor.status !== 'ACTIVE') {
     await writeAuditLog({
-      actorUserId: event?.identity?.sub ?? 'anonymous',
-      actorEmail: event?.identity?.claims?.email ?? 'unknown',
-      actorRole: 'UNKNOWN',
+      actorUserId: event?.identity?.sub ?? event?.identity?.username ?? 'anonymous',
+      actorEmail: actor?.email ?? event?.identity?.claims?.email ?? 'unknown',
+      actorRole: actor?.baseRole ?? 'UNKNOWN',
       action: `FILE_MANAGER_${fieldName.toUpperCase()}`,
       outcome: 'BLOCKED',
       ipAddress,
-      details: 'Intento de acceso con cuenta inactiva o sin UserProfile verificado.',
+      details: !actor
+        ? 'UserProfile no encontrado para la identidad Cognito.'
+        : 'Cuenta deshabilitada (DISABLED) en UserProfile.',
     });
     return {
       ok: false,
@@ -962,7 +974,7 @@ export const handler = async (event: AppSyncEvent) => {
           Limit: 1,
         })
       );
-      const conflict = (dupRes.Items?.[0] as FileFolderRecord | undefined);
+      const conflict = dupRes.Items?.[0] as FileFolderRecord | undefined;
       if (conflict && conflict.folderId !== folderId) {
         return { ok: false, message: `Ya existe una carpeta en la ruta ${nextPath}.` };
       }

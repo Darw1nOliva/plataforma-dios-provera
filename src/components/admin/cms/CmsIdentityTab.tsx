@@ -42,6 +42,30 @@ interface CmsIdentityTabProps {
   onSaved: () => Promise<void>;
 }
 
+const STATIC_IMAGE_PATH_REGEX = /^\/[a-zA-Z0-9._/-]+\.(png|jpe?g|webp|svg|ico)$/i;
+
+function normalizeLogoUrlInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^\/?public\//i.test(trimmed)) {
+    return `/${trimmed.replace(/^\/?public\//i, '')}`;
+  }
+  return trimmed;
+}
+
+function isValidLogoUrl(raw: string): boolean {
+  const normalized = normalizeLogoUrlInput(raw);
+  if (!normalized) return false;
+  if (normalized.startsWith('/')) {
+    return (
+      !normalized.startsWith('//') &&
+      !normalized.includes('..') &&
+      STATIC_IMAGE_PATH_REGEX.test(normalized)
+    );
+  }
+  return isValidHttpsUrl(normalized);
+}
+
 const ACCENT_OPTIONS: ReadonlyArray<{
   id: AccentPreset;
   label: string;
@@ -177,10 +201,18 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      const normalizedUrl = normalizeLogoUrlInput(logoUrl);
+      if (normalizedUrl.startsWith('/') && isValidLogoUrl(normalizedUrl)) {
+        if (!cancelled) {
+          setResolvedLogoPreview(normalizedUrl);
+        }
+        return;
+      }
+
       const resolved = await resolveMediaUrl({
         fileId: logoFileId,
         key: logoKey,
-        url: logoUrl.trim() || null,
+        url: normalizedUrl || null,
         preferAuthenticated: true,
       });
       if (!cancelled) {
@@ -211,11 +243,11 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
     e.preventDefault();
     if (!session?.permissions.canManageCMS) return;
 
-    const trimmedUrl = logoUrl.trim();
-    if (trimmedUrl.length > 0 && !isValidHttpsUrl(trimmedUrl)) {
+    const normalizedUrl = normalizeLogoUrlInput(logoUrl);
+    if (normalizedUrl.length > 0 && !isValidLogoUrl(normalizedUrl)) {
       setFeedback({
         type: 'error',
-        text: 'La URL externa del logotipo debe iniciar con https:// y apuntar a un dominio público válido.',
+        text: 'La URL del logotipo debe ser una ruta estática válida (ej. public/logo.png o /logo.png) o iniciar con https://.',
       });
       return;
     }
@@ -242,9 +274,9 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
 
       const resolvedChurchName = churchName.trim() || OFFICIAL_CHURCH_NAME;
       const resolvedCity = city.trim() || 'Honduras';
-      const resolvedLogoFileId = trimmedUrl ? null : logoFileId;
-      const resolvedLogoKey = trimmedUrl ? null : logoKey;
-      const resolvedLogoUrl = trimmedUrl || null;
+      const resolvedLogoFileId = normalizedUrl ? null : logoFileId;
+      const resolvedLogoKey = normalizedUrl ? null : logoKey;
+      const resolvedLogoUrl = normalizedUrl || null;
       const resolvedNationalMotto = nationalMotto.trim() || NATIONAL_AD_MOTTO;
       const resolvedCustomMotto = customMotto.trim() || null;
       const resolvedWelcomeTitle = welcomeTitle.trim() || 'Bienvenidos a casa';
@@ -342,6 +374,9 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
         fileId: resolvedLogoFileId,
       });
 
+      if (normalizedUrl && normalizedUrl !== logoUrl) {
+        setLogoUrl(normalizedUrl);
+      }
       setAccent(selectedAccent);
       setChurchFont(selectedChurchFont);
       setAppFont(selectedAppFont);
@@ -448,10 +483,10 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
             />
           </div>
 
-          {/* Logotipo Institucional integrado con la Biblioteca Centralizada */}
+          {/* Logotipo Institucional integrado con la Biblioteca Centralizada y activos estáticos */}
           <EntityFileField
             label="Logotipo Institucional"
-            helperText="Selecciona de la biblioteca o sube SVG sanitizado, JPG, PNG o WebP (máx. 5 MB). También mantiene compatibilidad con URLs https:// validadas."
+            helperText="Selecciona de la biblioteca, sube SVG/JPG/PNG/WebP o indica una ruta estática local (ej. public/logo.png o /logo.png) o URL https://."
             value={{
               fileId: logoFileId,
               storageKey: logoKey,
@@ -464,7 +499,7 @@ export function CmsIdentityTab({ settings, onSaved }: CmsIdentityTabProps) {
             }}
             allowedCategories={['IMAGE']}
             allowExternalUrl
-            externalUrlPlaceholder="Opcional: https://dominio-seguro.org/logo.png"
+            externalUrlPlaceholder="Ej. public/logo.png, /logo.png o https://..."
             defaultUploadVisibility="PUBLIC_PORTAL"
             publicPortalField
             removeButtonLabel="Quitar imagen"

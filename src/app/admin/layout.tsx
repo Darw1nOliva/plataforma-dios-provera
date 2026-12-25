@@ -43,10 +43,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     );
   }
 
-  const canAccessCms =
-    session.permissions.canManageCMS ||
-    session.permissions.canManageNews ||
-    session.permissions.canManageMinistries;
+  const canAccessCms = session.permissions.canManageCMS;
 
   const canAccessFinanceModule =
     session.permissions.canCreateFinanceDraft ||
@@ -71,7 +68,7 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
     },
     {
       href: '/admin/cms',
-      label: session.permissions.canManageCMS ? 'Contenido y Sitio (CMS)' : 'Noticias y Avisos',
+      label: 'Contenido y Sitio (CMS)',
       icon: Globe,
       visible: canAccessCms,
     },

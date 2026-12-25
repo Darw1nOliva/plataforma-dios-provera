@@ -32,8 +32,8 @@ export default function AdminFilesPage() {
             Acceso Restringido al Administrador de Archivos
           </h1>
           <p className="text-sm text-muted">
-            Este módulo está habilitado únicamente para <strong>SA</strong>, <strong>ADM</strong>,
-            usuarios con capacidad <strong>✦ MED</strong> y <strong>AUD</strong> (solo lectura).
+            Este módulo está habilitado únicamente para <strong>SA</strong>, <strong>ADM</strong> y
+            usuarios con capacidad <strong>✦ MED</strong> activa.
           </p>
           <div className="pt-2">
             <ViewTransitionLink

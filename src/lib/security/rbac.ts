@@ -21,7 +21,7 @@ export const BASE_ROLE_META: Record<
     label: 'Líder de Ministerio',
     shortLabel: 'LIDER',
     description:
-      'Revisa, comenta, valida y publica informes financieros y de actividades de su departamento, además de noticias.',
+      'Revisa, comenta, valida y publica informes financieros y de actividades de su departamento.',
     requiresDepartment: true,
   },
   OP: {
@@ -131,9 +131,8 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     canManageCMS: !isReadOnlyLock && (isSA || isADM),
     canManageMinistries: !isReadOnlyLock && (isSA || isADM),
     canManageProjects: !isReadOnlyLock && (isSA || isADM),
-    canManageNews:
-      !isReadOnlyLock && (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
-    canManageCanva: !isReadOnlyLock && (isSA || isADM || (deptWritable && ctx.capabilities.media)),
+    canManageNews: !isReadOnlyLock && (isSA || isADM),
+    canManageCanva: !isReadOnlyLock && (isSA || isADM),
 
     // Finanzas: solo OP ✦ FIN crea/edita borradores; LIDER/ADM/SA validan y publican; AUD/MIEM solo Nivel 3
     canCreateFinanceDraft: deptWritable && isOP && ctx.capabilities.finance,
@@ -150,11 +149,11 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     // Soft-Delete / Archivado inmutable
     canArchiveRecords: !isReadOnlyLock && (isSA || isADM),
 
-    // Administrador de Archivos Centralizado (SA, ADM y capacidades MED; sin acceso para AUD/MIEM)
+    // Administrador de Archivos Centralizado (SA, ADM y capacidad ✦ MED; sin acceso para LIDER/AUD/MIEM)
     canAccessFileManager: isSA || isADM || ctx.capabilities.media,
     canUploadFiles:
       !isReadOnlyLock &&
-      (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
+      (isSA || isADM || ctx.capabilities.media || (deptWritable && isLider)),
     canManageOriginalFiles: !isReadOnlyLock && (isSA || isADM),
     canDeleteOriginalFiles: !isReadOnlyLock && (isSA || isADM),
 

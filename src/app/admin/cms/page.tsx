@@ -69,17 +69,15 @@ function CmsWorkspaceContent() {
   const searchParams = useSearchParams();
 
   const canManageFullCms = Boolean(session?.permissions.canManageCMS);
-  const canManageNews = Boolean(session?.permissions.canManageNews);
 
   const requestedTab = searchParams.get('tab');
   const [selectedTab, setSelectedTab] = useState<CmsTabId | null>(null);
 
   const activeTab: CmsTabId = useMemo(() => {
-    if (!canManageFullCms) return 'noticias';
     if (selectedTab) return selectedTab;
     if (isValidCmsTab(requestedTab)) return requestedTab;
     return 'identidad';
-  }, [canManageFullCms, selectedTab, requestedTab]);
+  }, [selectedTab, requestedTab]);
 
   const [settings, setSettings] = useState<SiteSettingsRecord>(DEFAULT_SITE_SETTINGS);
   const [schedules, setSchedules] = useState<WeeklyScheduleRecord[]>([]);
@@ -92,7 +90,7 @@ function CmsWorkspaceContent() {
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadAllCmsData = useCallback(async () => {
-    if (!session || (!canManageFullCms && !canManageNews)) {
+    if (!session || !canManageFullCms) {
       setLoading(false);
       return;
     }
@@ -130,7 +128,7 @@ function CmsWorkspaceContent() {
         models.NewsEvent
           ? models.NewsEvent.list({ limit: 200 })
           : Promise.resolve({ data: [] }),
-        canManageFullCms && models.UserProfile
+        models.UserProfile
           ? models.UserProfile.list({ limit: 200 })
           : Promise.resolve({ data: [] }),
       ]);
@@ -305,7 +303,8 @@ function CmsWorkspaceContent() {
           };
         })
       );
-setNewsList(
+
+      setNewsList(
         (newsRes.data ?? []).map((item): NewsEventRecord => ({
           id: item.id,
           title: item.title,
@@ -327,7 +326,7 @@ setNewsList(
           publishedAt: item.publishedAt,
         }))
       );
-      
+
       setDirectoryUsers(
         (usersRes.data ?? [])
           .filter((u) => u.status !== 'DISABLED')
@@ -347,7 +346,7 @@ setNewsList(
     } finally {
       setLoading(false);
     }
-  }, [session, canManageFullCms, canManageNews]);
+  }, [session, canManageFullCms]);
 
   useEffect(() => {
     let cancelled = false;
@@ -371,7 +370,7 @@ setNewsList(
 
   if (!session) return null;
 
-  if (!canManageFullCms && !canManageNews) {
+  if (!canManageFullCms) {
     return (
       <section className="max-w-3xl mx-auto px-4 py-16 text-center space-y-4">
         <div className="w-12 h-12 rounded-2xl bg-accent-soft text-accent border border-accent mx-auto flex items-center justify-center">
@@ -382,8 +381,7 @@ setNewsList(
           Gestor de <em>Contenidos CMS</em>
         </h1>
         <p className="text-sm text-muted">
-          Tu rol actual (<strong>{session.baseRole}</strong>) no cuenta con permisos de edición
-          CMS ni publicación de noticias.
+          Este módulo está reservado exclusivamente para la administración central (SA / ADM).
         </p>
       </section>
     );
@@ -400,7 +398,7 @@ setNewsList(
     { id: 'nosotros', label: '2.3 Quiénes Somos y Líderes', icon: BookOpen, visible: canManageFullCms },
     { id: 'ministerios', label: '2.4 Ministerios y Directivas', icon: Layers, visible: canManageFullCms },
     { id: 'ubicacion', label: '2.5 Ubicación y Contactos', icon: MapPin, visible: canManageFullCms },
-    { id: 'noticias', label: '2.6 Noticias y Eventos', icon: Newspaper, visible: canManageNews },
+    { id: 'noticias', label: '2.6 Noticias y Eventos', icon: Newspaper, visible: canManageFullCms },
   ];
 
   const settingsVersionKey = settings.updatedAt ?? 'initial';
@@ -465,7 +463,7 @@ setNewsList(
         </div>
       ) : (
         <>
-          {activeTab === 'identidad' && canManageFullCms && (
+          {activeTab === 'identidad' && (
             <CmsIdentityTab
               key={`identity-${settingsVersionKey}`}
               settings={settings}
@@ -473,11 +471,11 @@ setNewsList(
             />
           )}
 
-          {activeTab === 'horarios' && canManageFullCms && (
+          {activeTab === 'horarios' && (
             <CmsSchedulesTab schedules={schedules} onRefresh={loadAllCmsData} />
           )}
 
-          {activeTab === 'nosotros' && canManageFullCms && (
+          {activeTab === 'nosotros' && (
             <CmsAboutLeadershipTab
               key={`about-${settingsVersionKey}`}
               settings={settings}
@@ -486,7 +484,7 @@ setNewsList(
             />
           )}
 
-          {activeTab === 'ministerios' && canManageFullCms && (
+          {activeTab === 'ministerios' && (
             <CmsMinistriesTab
               ministries={ministries}
               boardTerms={boardTerms}
@@ -495,7 +493,7 @@ setNewsList(
             />
           )}
 
-          {activeTab === 'ubicacion' && canManageFullCms && (
+          {activeTab === 'ubicacion' && (
             <CmsLocationTab
               key={`location-${settingsVersionKey}`}
               settings={settings}
@@ -504,7 +502,7 @@ setNewsList(
             />
           )}
 
-          {activeTab === 'noticias' && canManageNews && (
+          {activeTab === 'noticias' && (
             <CmsNewsEventsTab
               newsList={newsList}
               ministries={ministries}
