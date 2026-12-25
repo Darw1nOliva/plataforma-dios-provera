@@ -275,42 +275,60 @@ export function ActivityWorkspace() {
         const list: MinistryOption[] = (minRes.data ?? [])
           .filter((m) => Boolean(m.slug && m.name) && m.status !== 'ARCHIVED')
           .map((m) => ({
-            id: m.id,
+            id: String(m.id),
             slug: normalizeDepartmentSlug(m.slug),
             name: String(m.name),
           }));
 
-        if (actor.departmentId) {
-          const ownSlug = normalizeDepartmentSlug(actor.departmentId);
-          if (ownSlug && !list.some((d) => d.slug === ownSlug)) {
-            list.unshift({ id: ownSlug, slug: ownSlug, name: actor.departmentId });
-          }
-        }
         setDepartments(list);
 
-        const requestedSlug = normalizeDepartmentSlug(requestedDeptParam);
+        if (actor.baseRole === 'AUD' || actor.baseRole === 'MIEM') {
+          setSelectedDeptSlug('');
+          setActiveTab('PUBLISHED_L3');
+          return;
+        }
+
+        const requestedClean = (requestedDeptParam ?? '').trim();
+        const requestedMatch = requestedClean
+          ? list.find(
+              (d) =>
+                d.id === requestedClean ||
+                d.slug === normalizeDepartmentSlug(requestedClean)
+            )
+          : undefined;
+
         if (
-          requestedSlug &&
-          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, requestedSlug)
+          requestedMatch &&
+          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, {
+            departmentId: requestedMatch.id,
+            departmentSlug: requestedMatch.slug,
+          })
         ) {
-          setSelectedDeptSlug(requestedSlug);
+          setSelectedDeptSlug(requestedMatch.slug);
           setActiveTab('CONTAINER');
           return;
         }
 
         if (actor.departmentId) {
-          const ownSlug = normalizeDepartmentSlug(actor.departmentId);
-          if (DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, ownSlug)) {
-            setSelectedDeptSlug(ownSlug);
+          const actorDeptClean = actor.departmentId.trim();
+          const ownMatch = list.find(
+            (d) =>
+              d.id === actorDeptClean || d.slug === normalizeDepartmentSlug(actorDeptClean)
+          );
+          if (
+            ownMatch &&
+            DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, {
+              departmentId: ownMatch.id,
+              departmentSlug: ownMatch.slug,
+            })
+          ) {
+            setSelectedDeptSlug(ownMatch.slug);
             setActiveTab('CONTAINER');
             return;
           }
         }
 
-        if (
-          (actor.baseRole === 'SA' || actor.baseRole === 'ADM' || actor.baseRole === 'AUD') &&
-          list.length > 0
-        ) {
+        if ((actor.baseRole === 'SA' || actor.baseRole === 'ADM') && list.length > 0) {
           setSelectedDeptSlug(list[0].slug);
           setActiveTab('CONTAINER');
           return;
@@ -318,9 +336,7 @@ export function ActivityWorkspace() {
 
         setActiveTab('PUBLISHED_L3');
       } catch {
-        if (actor.departmentId) {
-          setSelectedDeptSlug(normalizeDepartmentSlug(actor.departmentId));
-        }
+        setActiveTab('PUBLISHED_L3');
       }
     };
 
@@ -330,10 +346,23 @@ export function ActivityWorkspace() {
     };
   }, [actor, requestedDeptParam]);
 
+  const selectedDeptObj = useMemo(
+    () => departments.find((d) => d.slug === selectedDeptSlug) ?? null,
+    [departments, selectedDeptSlug]
+  );
+
+  const selectedDeptRef = useMemo(
+    () => ({
+      departmentId: selectedDeptObj?.id ?? null,
+      departmentSlug: selectedDeptSlug,
+    }),
+    [selectedDeptObj, selectedDeptSlug]
+  );
+
   const canAccessSelectedContainer = useMemo(() => {
     if (!actor || !selectedDeptSlug) return false;
-    return DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptSlug);
-  }, [actor, selectedDeptSlug]);
+    return DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptRef);
+  }, [actor, selectedDeptSlug, selectedDeptRef]);
 
   const loadActivitiesData = useCallback(
     async (isCancelled?: () => boolean) => {
@@ -349,10 +378,13 @@ export function ActivityWorkspace() {
 
         const contPromise =
           selectedDeptSlug &&
-          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptSlug)
+          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptRef)
             ? client.queries.activityGovernanceQuery({
                 action: 'LIST_CONTAINER_ACTIVITIES',
-                paramsJson: JSON.stringify({ departmentSlug: selectedDeptSlug }),
+                paramsJson: JSON.stringify({
+                  departmentId: selectedDeptObj?.id ?? undefined,
+                  departmentSlug: selectedDeptSlug,
+                }),
               })
             : Promise.resolve(null);
 
@@ -391,7 +423,7 @@ export function ActivityWorkspace() {
         }
       }
     },
-    [actor, selectedDeptSlug]
+    [actor, selectedDeptSlug, selectedDeptObj, selectedDeptRef]
   );
 
   useEffect(() => {
@@ -475,6 +507,7 @@ export function ActivityWorkspace() {
         const res = await client.queries.activityGovernanceQuery({
           action: 'LIST_SUGGESTIONS_AND_AUDIT',
           paramsJson: JSON.stringify({
+            departmentId: selectedDeptObj?.id ?? undefined,
             departmentSlug: selectedDeptSlug,
             reportId: targetId,
             reportGroupId: targetGroupId,
@@ -499,7 +532,7 @@ export function ActivityWorkspace() {
     return () => {
       active = false;
     };
-  }, [selectedReport, selectedDeptSlug]);
+  }, [selectedReport, selectedDeptSlug, selectedDeptObj]);
 
   const suggestions = useMemo(() => {
     if (!selectedReport || suggestionsState.reportId !== selectedReport.id) return [];
@@ -544,8 +577,7 @@ export function ActivityWorkspace() {
     [activeBoardsBySlug, churchInfo]
   );
 
-  const selectedDeptName =
-    departments.find((d) => d.slug === selectedDeptSlug)?.name || selectedDeptSlug;
+  const selectedDeptName = selectedDeptObj?.name || selectedDeptSlug;
 
   const liveSnapshot = useMemo(
     () => buildInstitutionalSnapshotForDept(selectedDeptSlug, selectedDeptName),
@@ -563,23 +595,24 @@ export function ActivityWorkspace() {
   const activeTarget = useMemo(() => {
     if (!selectedReport) return undefined;
     return {
+      departmentId: selectedReport.departmentId ?? selectedDeptObj?.id ?? null,
       departmentSlug: selectedReport.departmentSlug,
       governanceLevel: selectedReport.governanceLevel,
       revisionRequestStatus: selectedReport.revisionRequestStatus,
       isLatestInGroup: selectedReport.isLatestInGroup,
     };
-  }, [selectedReport]);
+  }, [selectedReport, selectedDeptObj]);
 
   const canCreateNewActivity = Boolean(
     actor &&
       selectedDeptSlug &&
-      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptSlug, 'ACTIVITY')
+      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptRef, 'ACTIVITY')
   );
   const canEditSelected = Boolean(
     actor &&
       selectedDeptSlug &&
       activeTarget &&
-      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptSlug, 'ACTIVITY', activeTarget)
+      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptRef, 'ACTIVITY', activeTarget)
   );
   const canSendToReview = Boolean(
     actor &&
@@ -590,7 +623,9 @@ export function ActivityWorkspace() {
     actor && activeTarget && DepartmentalGovernancePolicy.canCommentOrSuggest(actor, activeTarget)
   );
   const canReturnToDraft = Boolean(
-    actor && activeTarget && DepartmentalGovernancePolicy.canReturnToDraft(actor, activeTarget)
+    actor &&
+      activeTarget &&
+      DepartmentalGovernancePolicy.canReturnToDraft(actor, activeTarget, 'ACTIVITY')
   );
   const canValidate = Boolean(
     actor && activeTarget && DepartmentalGovernancePolicy.canValidateReport(actor, activeTarget)
@@ -611,7 +646,7 @@ export function ActivityWorkspace() {
   const canSeeVersionHistory = Boolean(
     actor &&
       selectedDeptSlug &&
-      DepartmentalGovernancePolicy.canViewPreviousVersions(actor, selectedDeptSlug)
+      DepartmentalGovernancePolicy.canViewPreviousVersions(actor, selectedDeptRef)
   );
 
   const runActivityMutation = async (action: string, payload: Record<string, unknown>) => {
@@ -733,10 +768,9 @@ export function ActivityWorkspace() {
       }
     }
 
-    const deptObj = departments.find((d) => d.slug === selectedDeptSlug);
     const saved = await runActivityMutation('SAVE_ACTIVITY_DRAFT', {
       reportId: editingReportId ?? undefined,
-      departmentId: deptObj?.id ?? selectedDeptSlug,
+      departmentId: selectedDeptObj?.id ?? selectedDeptSlug,
       departmentSlug: selectedDeptSlug,
       departmentName: selectedDeptName,
       sections: formSections,
@@ -791,8 +825,7 @@ export function ActivityWorkspace() {
 
   if (!actor) return null;
 
-  const canSelectAnyDepartment =
-    actor.baseRole === 'SA' || actor.baseRole === 'ADM' || actor.baseRole === 'AUD';
+  const canSelectAnyDepartment = actor.baseRole === 'SA' || actor.baseRole === 'ADM';
   const currencyMeta = getCurrencyMeta(
     formSections.section6.currencyCode || churchInfo.defaultCurrencyCode
   );
@@ -886,7 +919,7 @@ export function ActivityWorkspace() {
                   className="admin-input w-full text-xs"
                 >
                   {departments.map((d) => (
-                    <option key={d.slug} value={d.slug}>
+                    <option key={d.id} value={d.slug}>
                       {d.name}
                     </option>
                   ))}
@@ -900,17 +933,19 @@ export function ActivityWorkspace() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowArchivedDrafts((v) => !v)}
-                className={`rounded-xl border px-3 py-2 text-xs transition ${
-                  showArchivedDrafts
-                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                    : 'border-stone-700 text-warm hover:bg-stone-800'
-                }`}
-              >
-                {showArchivedDrafts ? 'Viendo borradores archivados' : 'Ver borradores archivados'}
-              </button>
+              {canCreateNewActivity && (
+                <button
+                  type="button"
+                  onClick={() => setShowArchivedDrafts((v) => !v)}
+                  className={`rounded-xl border px-3 py-2 text-xs transition ${
+                    showArchivedDrafts
+                      ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
+                      : 'border-stone-700 text-warm hover:bg-stone-800'
+                  }`}
+                >
+                  {showArchivedDrafts ? 'Viendo borradores archivados' : 'Ver borradores archivados'}
+                </button>
+              )}
 
               {canCreateNewActivity && !isEditingForm && (
                 <button
@@ -2522,7 +2557,9 @@ export function ActivityWorkspace() {
                                   }
                                   className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200 hover:bg-amber-500/20 disabled:opacity-40"
                                 >
-                                  Devolver a borrador
+                                  {actor.baseRole === 'OP'
+                                    ? 'Retirar de revisión (volver a borrador)'
+                                    : 'Devolver a borrador'}
                                 </button>
                               )}
 
@@ -2541,7 +2578,6 @@ export function ActivityWorkspace() {
                                   >
                                     Validar (Nivel 2)
                                   </button>
-                                  {/* SEC-03: Step-Up consistente para LIDER, ADM y SA al publicar en Nivel 3 */}
                                   <button
                                     type="button"
                                     disabled={busyAction}
@@ -2884,7 +2920,7 @@ export function ActivityWorkspace() {
                     const selected = analyticsSelectedDepts.includes(d.slug);
                     return (
                       <button
-                        key={d.slug}
+                        key={d.id}
                         type="button"
                         onClick={() =>
                           setAnalyticsSelectedDepts((prev) =>

@@ -14,7 +14,12 @@ export interface GovernanceActorContext {
   status: 'ACTIVE' | 'FIRST_LOGIN' | 'DISABLED';
 }
 
-export interface GovernanceReportTarget {
+export interface GovernanceDepartmentRef {
+  departmentId?: string | null;
+  departmentSlug?: string | null;
+}
+
+export interface GovernanceReportTarget extends GovernanceDepartmentRef {
   departmentSlug: string;
   governanceLevel: ReportGovernanceLevel;
   revisionRequestStatus: ReportRevisionStatus;
@@ -31,9 +36,29 @@ export function normalizeDepartmentSlug(value?: string | null): string {
     .replace(/^-+|-+$/g, '');
 }
 
-function isSameDepartment(actor: GovernanceActorContext, departmentSlug: string): boolean {
-  const actorSlug = normalizeDepartmentSlug(actor.departmentId);
-  const targetSlug = normalizeDepartmentSlug(departmentSlug);
+function isSameDepartment(
+  actor: GovernanceActorContext,
+  target: string | GovernanceDepartmentRef
+): boolean {
+  const actorDept = (actor.departmentId ?? '').trim();
+  if (!actorDept) return false;
+
+  if (typeof target === 'string') {
+    const cleanTarget = target.trim();
+    if (!cleanTarget) return false;
+    if (actorDept === cleanTarget) return true;
+    const actorSlug = normalizeDepartmentSlug(actorDept);
+    const targetSlug = normalizeDepartmentSlug(cleanTarget);
+    return Boolean(actorSlug && targetSlug && actorSlug === targetSlug);
+  }
+
+  const targetId = (target.departmentId ?? '').trim();
+  if (targetId && actorDept === targetId) {
+    return true;
+  }
+
+  const targetSlug = normalizeDepartmentSlug(target.departmentSlug);
+  const actorSlug = normalizeDepartmentSlug(actorDept);
   return Boolean(actorSlug && targetSlug && actorSlug === targetSlug);
 }
 
@@ -42,52 +67,49 @@ function hasDomainCapability(actor: GovernanceActorContext, domain: GovernanceDo
 }
 
 export const DepartmentalGovernancePolicy = {
-  /** Acceso al Contenedor Departamental (Niveles 1 y 2) */
-  canAccessDepartmentContainer(actor: GovernanceActorContext, departmentSlug: string): boolean {
+  /** Acceso al Contenedor Departamental (Niveles 1 y 2; AUD y MIEM solo ven Nivel 3) */
+  canAccessDepartmentContainer(
+    actor: GovernanceActorContext,
+    target: string | GovernanceDepartmentRef
+  ): boolean {
     if (actor.status === 'DISABLED') return false;
-    // SA, ADM y AUD (solo lectura global) pueden consultar cualquier contenedor departamental
-    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM' || actor.baseRole === 'AUD') {
-      return true;
-    }
-    // MIEM nunca accede a contenedores departamentales (solo Nivel 3)
-    if (actor.baseRole === 'MIEM') return false;
-    if (!isSameDepartment(actor, departmentSlug)) return false;
+    if (actor.baseRole === 'AUD' || actor.baseRole === 'MIEM') return false;
+    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
+    if (!isSameDepartment(actor, target)) return false;
 
     return actor.baseRole === 'LIDER' || actor.baseRole === 'OP';
   },
 
-  /** Crear o editar Borrador (Nivel 1: DRAFT antes de validar) */
+  /** Visibilidad de Borradores (DRAFT): invisible para LIDER, ADM, SA, AUD y MIEM */
+  canViewDraft(
+    actor: GovernanceActorContext,
+    target: string | GovernanceDepartmentRef,
+    domain: GovernanceDomain
+  ): boolean {
+    if (actor.status === 'DISABLED') return false;
+    return (
+      actor.baseRole === 'OP' &&
+      isSameDepartment(actor, target) &&
+      hasDomainCapability(actor, domain)
+    );
+  },
+
+  /** Crear o editar Borrador (Nivel 1: exclusivo de OP autorizado del departamento) */
   canEditDraft(
     actor: GovernanceActorContext,
-    departmentSlug: string,
+    target: string | GovernanceDepartmentRef,
     domain: GovernanceDomain,
     report?: GovernanceReportTarget
   ): boolean {
     if (actor.status === 'DISABLED') return false;
-    if (report && (report.governanceLevel === 'VALIDATED' || report.governanceLevel === 'PUBLISHED')) {
+    if (report && report.governanceLevel !== 'DRAFT') {
       return false;
     }
-    if (actor.baseRole === 'SA') return !report || report.governanceLevel === 'DRAFT';
-
-    // Módulo 4 (Actividades): ADM, LIDER (de su depto) y OP ✦ ACT pueden crear y editar borradores
-    if (domain === 'ACTIVITY') {
-      if (actor.baseRole === 'ADM') {
-        return !report || report.governanceLevel === 'DRAFT';
-      }
-      if (actor.baseRole === 'LIDER' && isSameDepartment(actor, departmentSlug)) {
-        return !report || report.governanceLevel === 'DRAFT';
-      }
-    }
-
-    // OP autorizado en su departamento edita en DRAFT (tanto en FINANCE como en ACTIVITY)
-    if (
+    return (
       actor.baseRole === 'OP' &&
-      isSameDepartment(actor, departmentSlug) &&
+      isSameDepartment(actor, target) &&
       hasDomainCapability(actor, domain)
-    ) {
-      return !report || report.governanceLevel === 'DRAFT';
-    }
-    return false;
+    );
   },
 
   /** Enviar el borrador comprobado a revisión del LIDER / ADM */
@@ -98,49 +120,53 @@ export const DepartmentalGovernancePolicy = {
   ): boolean {
     if (actor.status === 'DISABLED') return false;
     if (report.governanceLevel !== 'DRAFT') return false;
-    if (actor.baseRole === 'SA') return true;
-
-    if (domain === 'ACTIVITY') {
-      if (actor.baseRole === 'ADM') return true;
-      if (actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug)) return true;
-    }
 
     return (
       actor.baseRole === 'OP' &&
-      isSameDepartment(actor, report.departmentSlug) &&
+      isSameDepartment(actor, report) &&
       hasDomainCapability(actor, domain)
     );
   },
 
-  /** Agregar comentarios o sugerencias al borrador / informe en revisión */
+  /** Agregar comentarios o sugerencias al informe en revisión (IN_REVIEW) */
   canCommentOrSuggest(actor: GovernanceActorContext, report: GovernanceReportTarget): boolean {
     if (actor.status === 'DISABLED') return false;
-    if (report.governanceLevel !== 'DRAFT' && report.governanceLevel !== 'IN_REVIEW') {
+    if (report.governanceLevel !== 'IN_REVIEW') {
       return false;
     }
     if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
-    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug);
+    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report);
   },
 
-  /** Devolver informe en revisión a Borrador (DRAFT) para aplicar ajustes */
-  canReturnToDraft(actor: GovernanceActorContext, report: GovernanceReportTarget): boolean {
+  /** Devolver informe en revisión (IN_REVIEW) a Borrador (DRAFT): LIDER, ADM, SA y el OP del depto */
+  canReturnToDraft(
+    actor: GovernanceActorContext,
+    report: GovernanceReportTarget,
+    domain?: GovernanceDomain
+  ): boolean {
     if (actor.status === 'DISABLED') return false;
     if (report.governanceLevel !== 'IN_REVIEW') return false;
     if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
-    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug);
+    if (!isSameDepartment(actor, report)) return false;
+
+    if (actor.baseRole === 'LIDER') return true;
+    if (actor.baseRole === 'OP') {
+      return domain ? hasDomainCapability(actor, domain) : actor.canFinance || actor.canActivities;
+    }
+    return false;
   },
 
   /**
-   * Validar hacia Nivel 2 (o Validar y Publicar por LIDER de ese depto. / ADM / SA).
-   * Nota: OP y AUD nunca validan ni publican.
+   * Validar hacia Nivel 2 o Validar y Publicar hacia Nivel 3.
+   * Exige estrictamente estado IN_REVIEW; OP y AUD nunca validan ni publican.
    */
   canValidateReport(actor: GovernanceActorContext, report: GovernanceReportTarget): boolean {
     if (actor.status === 'DISABLED') return false;
-    if (report.governanceLevel !== 'DRAFT' && report.governanceLevel !== 'IN_REVIEW') {
+    if (report.governanceLevel !== 'IN_REVIEW') {
       return false;
     }
     if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
-    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug);
+    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report);
   },
 
   /** Solicitar revisión por error sobre un informe Validado (Nivel 2) o Publicado (Nivel 3) */
@@ -155,16 +181,16 @@ export const DepartmentalGovernancePolicy = {
       return false;
     }
     if (report.revisionRequestStatus === 'PENDING') return false;
+    if (!isSameDepartment(actor, report)) return false;
 
-    if (domain === 'ACTIVITY' && (actor.baseRole === 'ADM' || actor.baseRole === 'SA')) {
-      return true;
+    // En Finanzas, únicamente el OP (✦ FIN) solicita revisión para registrar contra-asientos en vN+1
+    if (domain === 'FINANCE') {
+      return actor.baseRole === 'OP' && actor.canFinance;
     }
 
-    if (!isSameDepartment(actor, report.departmentSlug)) return false;
-
+    // En Actividades, el OP (✦ ACT) o el LIDER del departamento pueden solicitar revisión
     if (actor.baseRole === 'LIDER') return true;
-    if (actor.baseRole === 'OP' && hasDomainCapability(actor, domain)) return true;
-    return false;
+    return actor.baseRole === 'OP' && actor.canActivities;
   },
 
   /** Aprobar o rechazar solicitud de revisión (ADM / SA: congela vN y clona vN+1 en DRAFT) */
@@ -182,17 +208,18 @@ export const DepartmentalGovernancePolicy = {
       return false;
     }
     if (actor.baseRole === 'ADM' || actor.baseRole === 'SA') return true;
-    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report.departmentSlug);
+    return actor.baseRole === 'LIDER' && isSameDepartment(actor, report);
   },
 
   /** Visibilidad del enlace amarillo «Ver versiones anteriores...» y consulta de historial */
-  canViewPreviousVersions(actor: GovernanceActorContext, departmentSlug: string): boolean {
+  canViewPreviousVersions(
+    actor: GovernanceActorContext,
+    target: string | GovernanceDepartmentRef
+  ): boolean {
     if (actor.status === 'DISABLED') return false;
-    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM' || actor.baseRole === 'AUD') {
-      return true;
-    }
-    if (actor.baseRole === 'MIEM') return false;
-    if (!isSameDepartment(actor, departmentSlug)) return false;
+    if (actor.baseRole === 'AUD' || actor.baseRole === 'MIEM') return false;
+    if (actor.baseRole === 'SA' || actor.baseRole === 'ADM') return true;
+    if (!isSameDepartment(actor, target)) return false;
 
     return actor.baseRole === 'LIDER' || actor.baseRole === 'OP';
   },

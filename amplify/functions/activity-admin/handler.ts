@@ -1,10 +1,20 @@
 import crypto from 'node:crypto';
-import { GetCommand, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
 import {
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  UpdateCommand,
+} from '@aws-sdk/lib-dynamodb';
+import {
+  DepartmentalGovernancePolicy,
+  normalizeDepartmentSlug,
+} from '../../../src/lib/governance/departmentalGovernancePolicy';
+import {
+  GovernanceHttpError,
   appendReportAuditAndSecurityLog,
   extractEventIdentity,
   governanceDdb,
-  GovernanceHttpError,
   handleSharedGovernanceLifecycle,
   handleSharedGovernanceQuery,
   parseJsonObject,
@@ -14,123 +24,122 @@ import {
   type AppSyncLambdaEvent,
   type GovernanceRuntimeEnv,
 } from '../_shared/governance-engine';
-import {
-  DepartmentalGovernancePolicy,
-  normalizeDepartmentSlug,
-} from '../../../src/lib/governance/departmentalGovernancePolicy';
-import {
-  clampText,
-  computeRetentionRate,
-  parseActivitySectionsSafe,
-  sanitizeHttpsUrl,
-  type ActivityDepartmentBreakdownRow,
-  type ActivityGlobalMetricsTotals,
-  type ActivityReportSections,
-} from '../../../src/lib/activities/types';
 
-const MAX_SECTIONS_JSON_BYTES = 120_000;
+const ENV: GovernanceRuntimeEnv = {
+  domain: 'ACTIVITY',
+  reportTable: process.env.DEPARTMENT_ACTIVITY_REPORT_TABLE ?? '',
+  suggestionTable: process.env.REPORT_DRAFT_SUGGESTION_TABLE ?? '',
+  auditEventTable: process.env.REPORT_AUDIT_EVENT_TABLE ?? '',
+  userProfileTable: process.env.USER_PROFILE_TABLE ?? '',
+  securityAuditTable: process.env.SECURITY_AUDIT_TABLE ?? '',
+  fileReferenceTable: process.env.FILE_REFERENCE_TABLE ?? '',
+};
 
-function getEnv(): GovernanceRuntimeEnv {
-  return {
-    domain: 'ACTIVITY',
-    reportTable: process.env.ACTIVITY_REPORT_TABLE ?? '',
-    suggestionTable: process.env.SUGGESTION_TABLE ?? '',
-    auditEventTable: process.env.AUDIT_EVENT_TABLE ?? '',
-    userProfileTable: process.env.USER_PROFILE_TABLE ?? '',
-    securityAuditTable: process.env.SECURITY_AUDIT_TABLE ?? '',
-    fileReferenceTable: process.env.FILE_REFERENCE_TABLE ?? '',
-  };
+function sanitizeNonNegInt(value: unknown): number {
+  const n = Math.floor(Number(value ?? 0));
+  return Number.isFinite(n) && n > 0 ? n : 0;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+function sanitizeNonNegMoney(value: unknown): number {
+  const n = Number(value ?? 0);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 100) / 100;
 }
 
-function collectEvidenceFileIds(sections: ActivityReportSections): string[] {
-  const ids: string[] = [];
-  for (const photo of sections.section7.photos) {
-    if (photo.fileId) ids.push(photo.fileId);
-  }
-  for (const doc of sections.section7.supportingDocuments) {
-    if (doc.fileId) ids.push(doc.fileId);
-  }
-  if (sections.section7.attendanceListFile?.fileId) {
-    ids.push(sections.section7.attendanceListFile.fileId);
-  }
-  if (sections.section7.programFile?.fileId) {
-    ids.push(sections.section7.programFile.fileId);
-  }
-  return ids;
+function computeRetentionPercent(retained: number, total: number): number {
+  if (total <= 0) return 0;
+  return Math.round((Math.min(retained, total) / total) * 1000) / 10;
 }
 
-function validateAndComputeKpis(sections: ActivityReportSections) {
-  const s4 = sections.section4;
-
-  // Reglas de consistencia de retención (no puede exceder lo registrado)
-  if (s4.retainedVisitorsCount > s4.newVisitorsCount) {
-    throw new GovernanceHttpError(
-      400,
-      'Sección 4: Las visitas que siguen asistiendo no pueden superar las visitas nuevas registradas.'
-    );
+function parseSectionsRecord(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as Record<string, unknown>;
   }
-  if (s4.retainedConvertsCount > s4.newConvertsCount) {
-    throw new GovernanceHttpError(
-      400,
-      'Sección 4: Los nuevos aceptos que siguen asistiendo no pueden superar los nuevos aceptos registrados.'
-    );
+  try {
+    const parsed: unknown = JSON.parse(String(raw ?? '{}'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
   }
-  if (s4.retainedReconciliationsCount > s4.reconciliationsCount) {
-    throw new GovernanceHttpError(
-      400,
-      'Sección 4: Los reconcilios que siguen asistiendo no pueden superar los reconcilios registrados.'
-    );
-  }
+}
 
-  const ageBreakdownSum =
-    s4.adultsCount + s4.youthCount + s4.teensCount + s4.childrenCount;
-  const totalAttendance = s4.totalAttendance > 0 ? s4.totalAttendance : ageBreakdownSum;
+function extractActivitySummaryFromSections(sections: Record<string, unknown>) {
+  const s1 = (sections.section1 ?? {}) as Record<string, unknown>;
+  const s4 = (sections.section4 ?? {}) as Record<string, unknown>;
+  const s6 = (sections.section6 ?? {}) as Record<string, unknown>;
+  const s7 = (sections.section7 ?? {}) as Record<string, unknown>;
+  const s8 = (sections.section8 ?? {}) as Record<string, unknown>;
 
-  const totalExpensesHnl = sections.section6.hasBudget
-    ? Math.round(sections.section6.executedExpense * 100) / 100
-    : 0;
+  const activityTitle = String(s1.activityName ?? '').trim().slice(0, 200);
+  const activityType = String(s1.activityType ?? 'ACTIVIDAD_MINISTERIAL')
+    .trim()
+    .slice(0, 100);
+  const activityDate = String(s1.activityDate ?? '').trim();
 
+  const totalAttendance = sanitizeNonNegInt(s4.totalAttendance);
+  const newConvertsCount = sanitizeNonNegInt(s4.newConvertsCount);
+  const reconciliationsCount = sanitizeNonNegInt(s4.reconciliationsCount);
+  const baptizedCount = sanitizeNonNegInt(s4.baptizedCount);
+  const totalExpensesHnl = Boolean(s6.hasBudget) ? sanitizeNonNegMoney(s6.executedExpense) : 0;
   const pendingFollowUpsCount =
-    sections.section8.requiresPastoralFollowUp && !sections.section8.completed ? 1 : 0;
+    Boolean(s8.requiresPastoralFollowUp) && !Boolean(s8.completed) ? 1 : 0;
+
+  const evidenceFileIds: string[] = [];
+  if (Array.isArray(s7.photos)) {
+    for (const p of s7.photos) {
+      if (p && typeof p === 'object' && typeof (p as Record<string, unknown>).fileId === 'string') {
+        evidenceFileIds.push(String((p as Record<string, unknown>).fileId));
+      }
+    }
+  }
+  if (Array.isArray(s7.supportingDocuments)) {
+    for (const d of s7.supportingDocuments) {
+      if (d && typeof d === 'object' && typeof (d as Record<string, unknown>).fileId === 'string') {
+        evidenceFileIds.push(String((d as Record<string, unknown>).fileId));
+      }
+    }
+  }
+  if (s7.attendanceListFile && typeof s7.attendanceListFile === 'object') {
+    const fid = (s7.attendanceListFile as Record<string, unknown>).fileId;
+    if (typeof fid === 'string' && fid) evidenceFileIds.push(fid);
+  }
+  if (s7.programFile && typeof s7.programFile === 'object') {
+    const fid = (s7.programFile as Record<string, unknown>).fileId;
+    if (typeof fid === 'string' && fid) evidenceFileIds.push(fid);
+  }
 
   return {
+    activityTitle,
+    activityType,
+    activityDate,
     totalAttendance,
-    newConvertsCount: s4.newConvertsCount,
-    reconciliationsCount: s4.reconciliationsCount,
-    baptizedCount: s4.baptizedCount,
+    newConvertsCount,
+    reconciliationsCount,
+    baptizedCount,
     totalExpensesHnl,
     pendingFollowUpsCount,
+    evidenceFileIds,
   };
 }
 
-/**
- * SEC-04: Sanitización estricta en servidor para Nivel 3.
- * Oculta economía (Sec. 6), seguimiento pastoral (Sec. 8), dificultades/recomendaciones internas (Sec. 5),
- * observaciones internas (Sec. 9), lista nominativa y evidencias sin autorización de uso.
- */
-function sanitizePublishedActivityRecord(
-  item: Record<string, unknown>
-): Record<string, unknown> {
-  const sections = parseActivitySectionsSafe(
-    typeof item.sectionsJson === 'string' ? item.sectionsJson : '{}'
-  );
+function sanitizeActivityForLevel3(item: Record<string, unknown>): Record<string, unknown> {
+  const sections = parseSectionsRecord(item.sectionsJson);
+  const s5 = (sections.section5 ?? {}) as Record<string, unknown>;
+  const s6 = (sections.section6 ?? {}) as Record<string, unknown>;
+  const s7 = (sections.section7 ?? {}) as Record<string, unknown>;
 
-  const authorized = sections.section7.mediaUsageAuthorized;
-
-  const sanitizedSections: ActivityReportSections = {
+  const sanitizedSections: Record<string, unknown> = {
     ...sections,
     section5: {
-      ...sections.section5,
+      ...s5,
       difficultiesFound: '',
       recommendations: '',
     },
     section6: {
       hasBudget: false,
-      currencyCode: sections.section6.currencyCode,
+      currencyCode: String(s6.currencyCode ?? 'HNL'),
       approvedBudget: 0,
       incomeContributions: 0,
       executedExpense: 0,
@@ -139,28 +148,16 @@ function sanitizePublishedActivityRecord(
       economicNotes: '',
     },
     section7: {
-      hasEvidence: authorized && sections.section7.hasEvidence,
-      photos: authorized ? sections.section7.photos : [],
-      videoLinks: authorized ? sections.section7.videoLinks : [],
-      supportingDocuments: [],
+      ...s7,
       attendanceListFile: null,
-      programFile: authorized ? sections.section7.programFile : null,
-      evidenceResponsible: '',
-      evidenceDate: sections.section7.evidenceDate,
-      evidenceDescription: authorized ? sections.section7.evidenceDescription : '',
-      mediaUsageAuthorized: authorized,
     },
     section8: {
       requiresPastoralFollowUp: false,
-      followUpAction: '',
       responsibleName: '',
       plannedDate: '',
+      followUpAction: '',
       pastoralRecommendations: '',
       completed: false,
-    },
-    section9: {
-      ...sections.section9,
-      additionalObservations: '',
     },
   };
 
@@ -172,87 +169,75 @@ function sanitizePublishedActivityRecord(
   };
 }
 
-function createEmptyTotals(): ActivityGlobalMetricsTotals {
+function buildActivityHashInput(report: Record<string, unknown>): Record<string, unknown> {
   return {
-    reportsCount: 0,
-    totalAttendance: 0,
-    adultsCount: 0,
-    youthCount: 0,
-    teensCount: 0,
-    childrenCount: 0,
-    newVisitorsCount: 0,
-    retainedVisitorsCount: 0,
-    visitorRetentionRate: 0,
-    newConvertsCount: 0,
-    retainedConvertsCount: 0,
-    convertRetentionRate: 0,
-    reconciliationsCount: 0,
-    retainedReconciliationsCount: 0,
-    reconciliationRetentionRate: 0,
-    prayerRequestsCount: 0,
-    baptizedCount: 0,
+    reportId: String(report.id ?? ''),
+    reportGroupId: String(report.reportGroupId ?? ''),
+    versionNumber: Number(report.versionNumber ?? 1),
+    departmentId: String(report.departmentId ?? ''),
+    departmentSlug: String(report.departmentSlug ?? ''),
+    periodYear: Number(report.periodYear ?? 0),
+    periodMonth: Number(report.periodMonth ?? 0),
+    activityDate: String(report.activityDate ?? ''),
+    activityTitle: String(report.activityTitle ?? ''),
+    activityType: String(report.activityType ?? ''),
+    totalAttendance: Number(report.totalAttendance ?? 0),
+    newConvertsCount: Number(report.newConvertsCount ?? 0),
+    reconciliationsCount: Number(report.reconciliationsCount ?? 0),
+    baptizedCount: Number(report.baptizedCount ?? 0),
+    totalExpensesHnl: Number(report.totalExpensesHnl ?? 0),
+    pendingFollowUpsCount: Number(report.pendingFollowUpsCount ?? 0),
+    sectionsJson: String(report.sectionsJson ?? '{}'),
   };
-}
-
-function finalizeRates(t: ActivityGlobalMetricsTotals): ActivityGlobalMetricsTotals {
-  return {
-    ...t,
-    visitorRetentionRate: computeRetentionRate(t.retainedVisitorsCount, t.newVisitorsCount),
-    convertRetentionRate: computeRetentionRate(t.retainedConvertsCount, t.newConvertsCount),
-    reconciliationRetentionRate: computeRetentionRate(
-      t.retainedReconciliationsCount,
-      t.reconciliationsCount
-    ),
-  };
-}
-
-function assertNotArchivedDraft(report: Record<string, unknown>): ActivityReportSections {
-  const sections = parseActivitySectionsSafe(
-    typeof report.sectionsJson === 'string' ? report.sectionsJson : '{}'
-  );
-  if (sections.archivedDraft) {
-    throw new GovernanceHttpError(
-      400,
-      'Este borrador está archivado. Reactívelo antes de enviarlo a revisión o validarlo.'
-    );
-  }
-  return sections;
 }
 
 export const handler = async (event: AppSyncLambdaEvent) => {
-  const env = getEnv();
   try {
-    const identity = extractEventIdentity(event);
-    const actor = await resolveGovernanceActor(env, identity);
-    const fieldName = String(event.info?.fieldName ?? '');
-    const args = event.arguments ?? {};
-    const action = String(args.action ?? '');
+    const fieldName = event.info?.fieldName ?? '';
+    const action = String(event.arguments?.action ?? '').trim();
+    if (!action) {
+      throw new GovernanceHttpError(400, 'Acción requerida.');
+    }
 
+    const identity = extractEventIdentity(event);
+    const actor = await resolveGovernanceActor(ENV, identity);
+
+    // =========================================================
+    // CONSULTAS (QUERY)
+    // =========================================================
     if (fieldName === 'activityGovernanceQuery') {
-      const params = parseJsonObject(args.paramsJson);
-      const shared = await handleSharedGovernanceQuery({
-        env,
-        actor,
-        action,
-        queryParams: params,
-        churchGovernanceIndex: 'activityByChurchGovernance',
-        sanitizePublishedItemExtra: sanitizePublishedActivityRecord,
-      });
-      if (shared) {
-        return { ok: true, dataJson: JSON.stringify(shared), message: 'OK' };
-      }
+      const queryParams = parseJsonObject(event.arguments?.paramsJson);
 
       if (action === 'LIST_CONTAINER_ACTIVITIES') {
+        const departmentId =
+          typeof queryParams.departmentId === 'string' ? queryParams.departmentId.trim() : null;
         const departmentSlug = normalizeDepartmentSlug(
-          typeof params.departmentSlug === 'string' ? params.departmentSlug : ''
+          typeof queryParams.departmentSlug === 'string' ? queryParams.departmentSlug : ''
         );
-        if (!DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, departmentSlug)) {
-          throw new GovernanceHttpError(403, 'Sin acceso a este contenedor departamental.');
+
+        if (!departmentSlug && !departmentId) {
+          throw new GovernanceHttpError(400, 'departmentId o departmentSlug es obligatorio.');
+        }
+
+        if (
+          !DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, {
+            departmentId,
+            departmentSlug,
+          })
+        ) {
+          throw new GovernanceHttpError(
+            403,
+            'Sin acceso a los informes de actividades de este departamento.'
+          );
+        }
+
+        if (!departmentSlug) {
+          throw new GovernanceHttpError(400, 'departmentSlug es obligatorio para listar actividades.');
         }
 
         const res = await governanceDdb.send(
           new QueryCommand({
-            TableName: env.reportTable,
+            TableName: ENV.reportTable,
             IndexName: 'activityByDeptDate',
             KeyConditionExpression: 'departmentSlug = :slug',
             ExpressionAttributeValues: { ':slug': departmentSlug },
@@ -260,16 +245,44 @@ export const handler = async (event: AppSyncLambdaEvent) => {
           })
         );
 
-        const items = (res.Items ?? []).filter(
-          (r) => r.churchId === actor.churchId && r.isLatestInGroup === true
+        const canSeeDrafts = DepartmentalGovernancePolicy.canViewDraft(
+          actor,
+          { departmentId, departmentSlug },
+          'ACTIVITY'
         );
-        return { ok: true, dataJson: JSON.stringify({ items }), message: 'OK' };
+
+        const items = (res.Items ?? []).filter((item) => {
+          if (item.churchId !== actor.churchId || item.isLatestInGroup !== true) return false;
+          if (departmentId && item.departmentId && String(item.departmentId) !== departmentId) {
+            return false;
+          }
+          if (!canSeeDrafts && String(item.governanceLevel ?? 'DRAFT') === 'DRAFT') {
+            return false;
+          }
+          return true;
+        });
+
+        return {
+          ok: true,
+          dataJson: JSON.stringify({ items }),
+          message: 'Informes de actividades cargados.',
+        };
       }
 
       if (action === 'GET_GLOBAL_ANALYTICS') {
+        const filterYear = Number(queryParams.year ?? 0);
+        const filterMonth = Number(queryParams.month ?? 0);
+        const filterType =
+          typeof queryParams.activityType === 'string' ? queryParams.activityType.trim() : '';
+        const filterSearch =
+          typeof queryParams.search === 'string' ? queryParams.search.trim().toLowerCase() : '';
+        const filterDepts = Array.isArray(queryParams.departmentSlugs)
+          ? new Set(queryParams.departmentSlugs.map((s) => normalizeDepartmentSlug(String(s))))
+          : null;
+
         const res = await governanceDdb.send(
           new QueryCommand({
-            TableName: env.reportTable,
+            TableName: ENV.reportTable,
             IndexName: 'activityByChurchGovernance',
             KeyConditionExpression: 'churchId = :cid AND governanceLevel = :lvl',
             ExpressionAttributeValues: {
@@ -279,471 +292,586 @@ export const handler = async (event: AppSyncLambdaEvent) => {
           })
         );
 
-        const filterYear = Number(params.year ?? 0) || null;
-        const filterMonth = Number(params.month ?? 0) || null;
-        const filterActivityType =
-          typeof params.activityType === 'string' ? params.activityType.trim().slice(0, 100) : '';
-        const filterSearch =
-          typeof params.search === 'string'
-            ? params.search.trim().toLowerCase().slice(0, 120)
-            : '';
-        const filterDepartments = Array.isArray(params.departmentSlugs)
-          ? new Set(
-              params.departmentSlugs
-                .slice(0, 50)
-                .map((d) => normalizeDepartmentSlug(String(d)))
-                .filter(Boolean)
-            )
-          : null;
+        const filtered = (res.Items ?? []).filter((item) => {
+          if (item.isLatestInGroup !== true) return false;
+          if (filterYear > 0 && Number(item.periodYear ?? 0) !== filterYear) return false;
+          if (filterMonth > 0 && Number(item.periodMonth ?? 0) !== filterMonth) return false;
+          if (filterType && String(item.activityType ?? '') !== filterType) return false;
 
-        const filteredItems = (res.Items ?? [])
-          .filter((item) => item.isLatestInGroup === true)
-          .filter((item) => {
-            if (filterYear && Number(item.periodYear) !== filterYear) return false;
-            if (filterMonth && Number(item.periodMonth) !== filterMonth) return false;
-            if (filterActivityType && String(item.activityType ?? '') !== filterActivityType) {
-              return false;
-            }
+          const slug = normalizeDepartmentSlug(String(item.departmentSlug ?? ''));
+          if (filterDepts && filterDepts.size > 0 && !filterDepts.has(slug)) return false;
+
+          if (filterSearch) {
+            const title = String(item.activityTitle ?? '').toLowerCase();
+            const code = String(item.reportCode ?? '').toLowerCase();
+            const deptName = String(item.departmentName ?? '').toLowerCase();
             if (
-              filterDepartments &&
-              filterDepartments.size > 0 &&
-              !filterDepartments.has(normalizeDepartmentSlug(String(item.departmentSlug ?? '')))
+              !title.includes(filterSearch) &&
+              !code.includes(filterSearch) &&
+              !deptName.includes(filterSearch)
             ) {
               return false;
             }
-            if (filterSearch) {
-              const hay = `${String(item.activityTitle ?? '')} ${String(item.departmentName ?? '')} ${String(item.reportCode ?? '')}`.toLowerCase();
-              if (!hay.includes(filterSearch)) return false;
-            }
-            return true;
-          });
+          }
+          return true;
+        });
 
-        const totals = createEmptyTotals();
-        const deptMap = new Map<string, ActivityDepartmentBreakdownRow>();
+        const totals = {
+          reportsCount: 0,
+          totalAttendance: 0,
+          adultsCount: 0,
+          youthCount: 0,
+          teensCount: 0,
+          childrenCount: 0,
+          newVisitorsCount: 0,
+          retainedVisitorsCount: 0,
+          visitorRetentionRate: 0,
+          newConvertsCount: 0,
+          retainedConvertsCount: 0,
+          convertRetentionRate: 0,
+          reconciliationsCount: 0,
+          retainedReconciliationsCount: 0,
+          reconciliationRetentionRate: 0,
+          baptizedCount: 0,
+        };
 
-        for (const item of filteredItems) {
-          const s4 = parseActivitySectionsSafe(
-            typeof item.sectionsJson === 'string' ? item.sectionsJson : '{}'
-          ).section4;
-          const attendance = Number(item.totalAttendance ?? 0) || s4.totalAttendance;
+        const byDeptMap = new Map<
+          string,
+          typeof totals & { departmentSlug: string; departmentName: string }
+        >();
 
-          const slug = String(item.departmentSlug ?? '');
-          const name = String(item.departmentName ?? slug);
-          const row = deptMap.get(slug) ?? {
-            departmentSlug: slug,
-            departmentName: name,
-            ...createEmptyTotals(),
-          };
+        for (const item of filtered) {
+          const sections = parseSectionsRecord(item.sectionsJson);
+          const s4 = (sections.section4 ?? {}) as Record<string, unknown>;
 
-          const accumulate = (target: ActivityGlobalMetricsTotals) => {
-            target.reportsCount += 1;
-            target.totalAttendance += attendance;
-            target.adultsCount += s4.adultsCount;
-            target.youthCount += s4.youthCount;
-            target.teensCount += s4.teensCount;
-            target.childrenCount += s4.childrenCount;
-            target.newVisitorsCount += s4.newVisitorsCount;
-            target.retainedVisitorsCount += s4.retainedVisitorsCount;
-            target.newConvertsCount += s4.newConvertsCount;
-            target.retainedConvertsCount += s4.retainedConvertsCount;
-            target.reconciliationsCount += s4.reconciliationsCount;
-            target.retainedReconciliationsCount += s4.retainedReconciliationsCount;
-            target.prayerRequestsCount += s4.prayerRequestsCount;
-            target.baptizedCount += s4.baptizedCount;
-          };
+          const slug = normalizeDepartmentSlug(String(item.departmentSlug ?? 'general'));
+          const deptName = String(item.departmentName ?? slug);
 
-          accumulate(totals);
-          accumulate(row);
-          deptMap.set(slug, row);
+          const att = sanitizeNonNegInt(item.totalAttendance ?? s4.totalAttendance);
+          const adults = sanitizeNonNegInt(s4.adultsCount);
+          const youth = sanitizeNonNegInt(s4.youthCount);
+          const teens = sanitizeNonNegInt(s4.teensCount);
+          const children = sanitizeNonNegInt(s4.childrenCount);
+          const newVis = sanitizeNonNegInt(s4.newVisitorsCount);
+          const retVis = sanitizeNonNegInt(s4.retainedVisitorsCount);
+          const newConv = sanitizeNonNegInt(item.newConvertsCount ?? s4.newConvertsCount);
+          const retConv = sanitizeNonNegInt(s4.retainedConvertsCount);
+          const recon = sanitizeNonNegInt(item.reconciliationsCount ?? s4.reconciliationsCount);
+          const retRecon = sanitizeNonNegInt(s4.retainedReconciliationsCount);
+          const bap = sanitizeNonNegInt(item.baptizedCount ?? s4.baptizedCount);
+
+          totals.reportsCount += 1;
+          totals.totalAttendance += att;
+          totals.adultsCount += adults;
+          totals.youthCount += youth;
+          totals.teensCount += teens;
+          totals.childrenCount += children;
+          totals.newVisitorsCount += newVis;
+          totals.retainedVisitorsCount += retVis;
+          totals.newConvertsCount += newConv;
+          totals.retainedConvertsCount += retConv;
+          totals.reconciliationsCount += recon;
+          totals.retainedReconciliationsCount += retRecon;
+          totals.baptizedCount += bap;
+
+          let deptRow = byDeptMap.get(slug);
+          if (!deptRow) {
+            deptRow = {
+              departmentSlug: slug,
+              departmentName: deptName,
+              reportsCount: 0,
+              totalAttendance: 0,
+              adultsCount: 0,
+              youthCount: 0,
+              teensCount: 0,
+              childrenCount: 0,
+              newVisitorsCount: 0,
+              retainedVisitorsCount: 0,
+              visitorRetentionRate: 0,
+              newConvertsCount: 0,
+              retainedConvertsCount: 0,
+              convertRetentionRate: 0,
+              reconciliationsCount: 0,
+              retainedReconciliationsCount: 0,
+              reconciliationRetentionRate: 0,
+              baptizedCount: 0,
+            };
+            byDeptMap.set(slug, deptRow);
+          }
+
+          deptRow.reportsCount += 1;
+          deptRow.totalAttendance += att;
+          deptRow.adultsCount += adults;
+          deptRow.youthCount += youth;
+          deptRow.teensCount += teens;
+          deptRow.childrenCount += children;
+          deptRow.newVisitorsCount += newVis;
+          deptRow.retainedVisitorsCount += retVis;
+          deptRow.newConvertsCount += newConv;
+          deptRow.retainedConvertsCount += retConv;
+          deptRow.reconciliationsCount += recon;
+          deptRow.retainedReconciliationsCount += retRecon;
+          deptRow.baptizedCount += bap;
         }
 
-        const byDepartment = Array.from(deptMap.values())
-          .map((row) => ({ ...row, ...finalizeRates(row) }))
+        totals.visitorRetentionRate = computeRetentionPercent(
+          totals.retainedVisitorsCount,
+          totals.newVisitorsCount
+        );
+        totals.convertRetentionRate = computeRetentionPercent(
+          totals.retainedConvertsCount,
+          totals.newConvertsCount
+        );
+        totals.reconciliationRetentionRate = computeRetentionPercent(
+          totals.retainedReconciliationsCount,
+          totals.reconciliationsCount
+        );
+
+        const byDepartment = Array.from(byDeptMap.values())
+          .map((row) => ({
+            ...row,
+            visitorRetentionRate: computeRetentionPercent(
+              row.retainedVisitorsCount,
+              row.newVisitorsCount
+            ),
+            convertRetentionRate: computeRetentionPercent(
+              row.retainedConvertsCount,
+              row.newConvertsCount
+            ),
+            reconciliationRetentionRate: computeRetentionPercent(
+              row.retainedReconciliationsCount,
+              row.reconciliationsCount
+            ),
+          }))
           .sort((a, b) => b.totalAttendance - a.totalAttendance);
 
-        // SEC-07: Devolver solo agregados (totals + byDepartment) sin payload redundante de items
         return {
           ok: true,
-          dataJson: JSON.stringify({
-            totals: finalizeRates(totals),
-            byDepartment,
-          }),
-          message: 'OK',
+          dataJson: JSON.stringify({ totals, byDepartment }),
+          message: 'Consolidado global calculado.',
+        };
+      }
+
+      const sharedQueryResult = await handleSharedGovernanceQuery({
+        env: ENV,
+        actor,
+        action,
+        queryParams,
+        churchGovernanceIndex: 'activityByChurchGovernance',
+        sanitizePublishedItemExtra: sanitizeActivityForLevel3,
+      });
+
+      if (sharedQueryResult) {
+        return {
+          ok: true,
+          dataJson: JSON.stringify(sharedQueryResult),
+          message: 'Consulta ejecutada correctamente.',
         };
       }
 
       throw new GovernanceHttpError(400, `Consulta de actividades no soportada: ${action}`);
     }
 
-    if (fieldName === 'activityGovernanceMutation') {
-      const payload = parseJsonObject(args.payloadJson);
+    // =========================================================
+    // MUTACIONES (MUTATION)
+    // =========================================================
+    const payload = parseJsonObject(event.arguments?.payloadJson);
+    const now = new Date().toISOString();
 
-      const sharedResult = await handleSharedGovernanceLifecycle({
-        env,
-        actor,
-        identity,
-        action,
-        payload,
-        buildHashInput: (r) => ({
-          reportGroupId: r.reportGroupId,
-          versionNumber: r.versionNumber,
-          departmentSlug: r.departmentSlug,
-          activityDate: r.activityDate,
-          activityTitle: r.activityTitle,
-          totalAttendance: r.totalAttendance,
-          totalExpensesHnl: r.totalExpensesHnl,
-          sectionsJson: r.sectionsJson,
-        }),
-        onBeforeSendToReview: (r) => {
-          // SEC-05: Impedir envío a revisión de borradores archivados
-          assertNotArchivedDraft(r);
-        },
-        onBeforeValidate: (r) => {
-          // SEC-05: Impedir validación de borradores archivados
-          const sections = assertNotArchivedDraft(r);
-          if (
-            !sections.section1.activityName.trim() ||
-            !sections.section1.activityType.trim() ||
-            !sections.section1.activityDate.trim() ||
-            !sections.section1.responsibleName.trim() ||
-            !sections.section1.location.trim()
-          ) {
-            throw new GovernanceHttpError(
-              400,
-              'Sección 1 incompleta: complete nombre, tipo, fecha, responsable y lugar.'
-            );
-          }
-          if (!sections.section2.generalObjectiveAndPurpose.trim()) {
-            throw new GovernanceHttpError(
-              400,
-              'Sección 2 incompleta: registre el objetivo general y propósito espiritual.'
-            );
-          }
-          if (!sections.section3.executionSummary.trim()) {
-            throw new GovernanceHttpError(
-              400,
-              'Sección 3 incompleta: registre el resumen del desarrollo ejecutado.'
-            );
-          }
-          if (!sections.section5.mainAchievements.trim()) {
-            throw new GovernanceHttpError(
-              400,
-              'Sección 5 incompleta: registre los principales logros y frutos.'
-            );
-          }
-          validateAndComputeKpis(sections);
-          if (!sections.section9.truthfulnessDeclaration) {
-            throw new GovernanceHttpError(
-              400,
-              'Debe aceptar la Declaración de Veracidad (Sección 9) antes de validar.'
-            );
-          }
-        },
-        prepareValidatedSectionsJson: (r, p) => {
-          if (!isRecord(p.institutionalSnapshot)) return null;
-          const sections = parseActivitySectionsSafe(
-            typeof r.sectionsJson === 'string' ? r.sectionsJson : '{}'
-          );
-          const snap = p.institutionalSnapshot;
-          // SEC-03: Sanitizar campos, fijar departmentName desde servidor y validar logoUrl https://
-          sections.institutionalSnapshot = {
-            capturedAt: new Date().toISOString(),
-            churchName: clampText(snap.churchName, 200),
-            churchCity: clampText(snap.churchCity, 160),
-            logoUrl: sanitizeHttpsUrl(snap.logoUrl),
-            departmentName: clampText(r.departmentName ?? r.departmentSlug, 160),
-            coordinatorName: clampText(snap.coordinatorName, 160),
-            coordinatorRoleTitle: clampText(
-              snap.coordinatorRoleTitle || 'Coordinador(a) / Presidente',
-              120
-            ),
-            secretaryTreasurerName: clampText(snap.secretaryTreasurerName, 160),
-            secretaryTreasurerRoleTitle: clampText(
-              snap.secretaryTreasurerRoleTitle || 'Secretario(a) / Tesorero(a)',
-              120
-            ),
-            pastorLeaderName: clampText(snap.pastorLeaderName, 160),
-            pastorLeaderRoleTitle: clampText(
-              snap.pastorLeaderRoleTitle || 'Pastor / Líder',
-              120
-            ),
-          };
-          sections.archivedDraft = false;
-          return JSON.stringify(sections);
-        },
-      });
+    if (action === 'SAVE_ACTIVITY_DRAFT') {
+      const existingReportId =
+        typeof payload.reportId === 'string' && payload.reportId.trim()
+          ? payload.reportId.trim()
+          : null;
 
-      if (sharedResult) {
-        return { ok: true, dataJson: JSON.stringify(sharedResult), message: 'Operación completada.' };
+      const departmentId = String(payload.departmentId ?? '').trim();
+      const departmentSlug = normalizeDepartmentSlug(
+        typeof payload.departmentSlug === 'string' ? payload.departmentSlug : ''
+      );
+      const departmentName = String(payload.departmentName ?? '').trim();
+
+      if (!departmentId || !departmentSlug || !departmentName) {
+        throw new GovernanceHttpError(
+          400,
+          'departmentId, departmentSlug y departmentName son obligatorios.'
+        );
       }
 
-      if (action === 'SET_DRAFT_ARCHIVED') {
-        const reportId = String(payload.reportId ?? '');
-        const archived = Boolean(payload.archived);
+      const sectionsObj =
+        payload.sections && typeof payload.sections === 'object'
+          ? parseSectionsRecord(payload.sections)
+          : parseSectionsRecord(payload.sectionsJson);
+
+      const extracted = extractActivitySummaryFromSections(sectionsObj);
+      const activityDate = extracted.activityDate || String(payload.activityDate ?? '').trim();
+      const activityTitle =
+        extracted.activityTitle || String(payload.activityTitle ?? '').trim().slice(0, 200);
+      const activityType =
+        extracted.activityType ||
+        String(payload.activityType ?? 'ACTIVIDAD_MINISTERIAL').trim().slice(0, 100);
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(activityDate)) {
+        throw new GovernanceHttpError(400, 'La fecha de la actividad debe tener formato YYYY-MM-DD.');
+      }
+      if (activityTitle.length < 3) {
+        throw new GovernanceHttpError(400, 'El nombre de la actividad debe tener al menos 3 caracteres.');
+      }
+
+      const [yrStr, moStr] = activityDate.split('-');
+      const periodYear = Number(yrStr);
+      const periodMonth = Number(moStr);
+      const sectionsJson = JSON.stringify(sectionsObj);
+
+      if (existingReportId) {
         const existingRes = await governanceDdb.send(
-          new GetCommand({ TableName: env.reportTable, Key: { id: reportId } })
+          new GetCommand({ TableName: ENV.reportTable, Key: { id: existingReportId } })
         );
         const existing = existingRes.Item;
         if (!existing || existing.churchId !== actor.churchId) {
-          throw new GovernanceHttpError(404, 'Informe de actividad no encontrado.');
+          throw new GovernanceHttpError(404, 'Borrador de actividad no encontrado.');
         }
+
         const target = toReportTarget(existing);
-        if (
-          !DepartmentalGovernancePolicy.canEditDraft(
-            actor,
-            target.departmentSlug,
-            'ACTIVITY',
-            target
-          )
-        ) {
+        if (!DepartmentalGovernancePolicy.canEditDraft(actor, target, 'ACTIVITY', target)) {
           throw new GovernanceHttpError(
             403,
-            'Solo se pueden archivar o reactivar informes en estado Borrador.'
+            'Solo el Operativo con permiso ✦ ACT puede editar este borrador.'
           );
         }
 
-        const sections = parseActivitySectionsSafe(
-          typeof existing.sectionsJson === 'string' ? existing.sectionsJson : '{}'
-        );
-        sections.archivedDraft = archived;
-        const now = new Date().toISOString();
-
-        // SEC-02: ConditionExpression atómica para impedir modificar informes ya validados (anti-TOCTOU)
         await governanceDdb.send(
           new UpdateCommand({
-            TableName: env.reportTable,
-            Key: { id: String(existing.id) },
+            TableName: ENV.reportTable,
+            Key: { id: existingReportId },
             ConditionExpression: 'governanceLevel = :draft',
-            UpdateExpression: 'SET sectionsJson = :sec, updatedAt = :now',
+            UpdateExpression: `
+              SET periodYear = :yr,
+                  periodMonth = :mo,
+                  activityDate = :adate,
+                  activityTitle = :atitle,
+                  activityType = :atype,
+                  totalAttendance = :att,
+                  newConvertsCount = :conv,
+                  reconciliationsCount = :rec,
+                  baptizedCount = :bap,
+                  totalExpensesHnl = :exp,
+                  pendingFollowUpsCount = :fol,
+                  sectionsJson = :sec,
+                  updatedAt = :now
+            `,
             ExpressionAttributeValues: {
               ':draft': 'DRAFT',
-              ':sec': JSON.stringify(sections),
+              ':yr': periodYear,
+              ':mo': periodMonth,
+              ':adate': activityDate,
+              ':atitle': activityTitle,
+              ':atype': activityType,
+              ':att': extracted.totalAttendance,
+              ':conv': extracted.newConvertsCount,
+              ':rec': extracted.reconciliationsCount,
+              ':bap': extracted.baptizedCount,
+              ':exp': extracted.totalExpensesHnl,
+              ':fol': extracted.pendingFollowUpsCount,
+              ':sec': sectionsJson,
               ':now': now,
             },
           })
         );
 
-        await appendReportAuditAndSecurityLog({
-          env,
-          actor,
-          identity,
-          reportId: String(existing.id),
-          reportGroupId: String(existing.reportGroupId ?? ''),
-          departmentSlug: target.departmentSlug,
-          versionNumber: Number(existing.versionNumber ?? 1),
-          action: archived ? 'DRAFT_ARCHIVED' : 'DRAFT_RESTORED',
-          details: archived
-            ? `Borrador archivado por ${actor.fullName} (${actor.baseRole}).`
-            : `Borrador reactivado por ${actor.fullName} (${actor.baseRole}).`,
-        });
-
-        return {
-          ok: true,
-          dataJson: JSON.stringify({ reportId: String(existing.id), archivedDraft: archived }),
-          message: archived ? 'Borrador archivado.' : 'Borrador reactivado.',
-        };
-      }
-
-      if (action === 'SAVE_ACTIVITY_DRAFT') {
-        const now = new Date().toISOString();
-        const rawSections = isRecord(payload.sections) ? payload.sections : {};
-        const sections = parseActivitySectionsSafe(JSON.stringify(rawSections));
-        // Evitar que el cliente inyecte snapshot institucional prematuro en borrador
-        sections.institutionalSnapshot = null;
-
-        const serializedSections = JSON.stringify(sections);
-        if (Buffer.byteLength(serializedSections, 'utf8') > MAX_SECTIONS_JSON_BYTES) {
-          throw new GovernanceHttpError(
-            400,
-            'El contenido del informe excede el tamaño máximo permitido (120 KB).'
-          );
-        }
-
-        const s1 = sections.section1;
-        const rawDept =
-          typeof payload.departmentSlug === 'string' ? payload.departmentSlug : '';
-        const departmentSlug = normalizeDepartmentSlug(rawDept);
-
-        if (!departmentSlug || !s1.activityName.trim() || !s1.activityDate.trim()) {
-          throw new GovernanceHttpError(
-            400,
-            'Sección 1 incompleta: departamento, nombre de la actividad y fecha son obligatorios.'
-          );
-        }
-
-        const kpis = validateAndComputeKpis(sections);
-        const activityDate = s1.activityDate.trim();
-        const periodYear = Number(activityDate.slice(0, 4)) || new Date().getFullYear();
-        const periodMonth = Number(activityDate.slice(5, 7)) || 1;
-        const evidenceFileIds = collectEvidenceFileIds(sections);
-        const existingReportId = typeof payload.reportId === 'string' ? payload.reportId : '';
-
-        if (existingReportId) {
-          const existingRes = await governanceDdb.send(
-            new GetCommand({ TableName: env.reportTable, Key: { id: existingReportId } })
-          );
-          const existing = existingRes.Item;
-          if (!existing || existing.churchId !== actor.churchId) {
-            throw new GovernanceHttpError(404, 'Informe de actividad no encontrado.');
-          }
-          const target = toReportTarget(existing);
-          if (
-            !DepartmentalGovernancePolicy.canEditDraft(
-              actor,
-              target.departmentSlug,
-              'ACTIVITY',
-              target
-            )
-          ) {
-            throw new GovernanceHttpError(
-              403,
-              'El informe está validado/cerrado o no tiene permisos de edición.'
-            );
-          }
-
-          // SEC-02: ConditionExpression atómica para proteger la inmutabilidad SHA-256
-          await governanceDdb.send(
-            new UpdateCommand({
-              TableName: env.reportTable,
-              Key: { id: String(existing.id) },
-              ConditionExpression: 'governanceLevel = :draft',
-              UpdateExpression: `
-                SET activityDate = :adate,
-                    periodYear = :yr,
-                    periodMonth = :mo,
-                    activityTitle = :title,
-                    activityType = :atype,
-                    totalAttendance = :att,
-                    newConvertsCount = :nc,
-                    reconciliationsCount = :rec,
-                    baptizedCount = :bap,
-                    totalExpensesHnl = :exp,
-                    pendingFollowUpsCount = :pfu,
-                    sectionsJson = :sec,
-                    updatedAt = :now
-              `,
-              ExpressionAttributeValues: {
-                ':draft': 'DRAFT',
-                ':adate': activityDate,
-                ':yr': periodYear,
-                ':mo': periodMonth,
-                ':title': s1.activityName.trim(),
-                ':atype': s1.activityType.trim() || 'Culto especial',
-                ':att': kpis.totalAttendance,
-                ':nc': kpis.newConvertsCount,
-                ':rec': kpis.reconciliationsCount,
-                ':bap': kpis.baptizedCount,
-                ':exp': kpis.totalExpensesHnl,
-                ':pfu': kpis.pendingFollowUpsCount,
-                ':sec': serializedSections,
-                ':now': now,
-              },
-            })
-          );
-
-          if (evidenceFileIds.length > 0) {
-            await syncProtectedFileReferences({
-              env,
-              actor,
-              entityId: String(existing.id),
-              entityLabel: `${String(existing.reportCode ?? '')} · ${s1.activityName.trim()}`,
-              fileIds: evidenceFileIds,
-            });
-          }
-
-          return {
-            ok: true,
-            dataJson: JSON.stringify({ reportId: String(existing.id), ...kpis }),
-            message: 'Borrador de actividad actualizado.',
-          };
-        }
-
-        if (!DepartmentalGovernancePolicy.canEditDraft(actor, departmentSlug, 'ACTIVITY')) {
-          throw new GovernanceHttpError(
-            403,
-            'No tiene autorización para crear informes en este departamento.'
-          );
-        }
-
-        const reportId = crypto.randomUUID();
-        const reportGroupId = crypto.randomUUID();
-        const deptPrefix = departmentSlug.slice(0, 4).toUpperCase();
-        const shortRand = reportId.slice(0, 4).toUpperCase();
-        const reportCode = `ACT-${deptPrefix}-${periodYear}-${shortRand}-V1`;
-        const safeDepartmentName =
-          clampText(payload.departmentName, 160).trim() || departmentSlug;
-
-        const newItem = {
-          id: reportId,
-          churchId: actor.churchId,
-          departmentId: clampText(payload.departmentId ?? departmentSlug, 128),
-          departmentSlug,
-          departmentName: safeDepartmentName,
-          periodYear,
-          periodMonth,
-          activityDate,
-          activityTitle: s1.activityName.trim(),
-          activityType: s1.activityType.trim() || 'Culto especial',
-          reportCode,
-          reportGroupId,
-          versionNumber: 1,
-          previousVersionId: null,
-          isLatestInGroup: true,
-          governanceLevel: 'DRAFT',
-          ...kpis,
-          sectionsJson: serializedSections,
-          createdByUserId: actor.userId,
-          createdByName: actor.fullName,
-          createdByRole: actor.baseRole,
-          createdAt: now,
-          updatedAt: now,
-          revisionRequestStatus: 'NONE',
-        };
-
-        await governanceDdb.send(new PutCommand({ TableName: env.reportTable, Item: newItem }));
-
-        if (evidenceFileIds.length > 0) {
+        if (extracted.evidenceFileIds.length > 0) {
           await syncProtectedFileReferences({
-            env,
+            env: ENV,
             actor,
-            entityId: reportId,
-            entityLabel: `${reportCode} · ${s1.activityName.trim()}`,
-            fileIds: evidenceFileIds,
+            entityId: existingReportId,
+            entityLabel: `${departmentName} · ${activityTitle}`,
+            fileIds: extracted.evidenceFileIds,
           });
         }
 
         await appendReportAuditAndSecurityLog({
-          env,
+          env: ENV,
           actor,
           identity,
-          reportId,
-          reportGroupId,
-          departmentSlug,
-          versionNumber: 1,
-          action: 'ACTIVITY_DRAFT_CREATED',
-          details: `Informe de actividad ${reportCode} creado en Borrador.`,
+          reportId: existingReportId,
+          reportGroupId: String(existing.reportGroupId ?? ''),
+          departmentSlug: target.departmentSlug,
+          versionNumber: Number(existing.versionNumber ?? 1),
+          action: 'ACTIVITY_DRAFT_UPDATED',
+          details: `Borrador de actividad actualizado: "${activityTitle}" (${activityDate}).`,
         });
 
         return {
           ok: true,
-          dataJson: JSON.stringify({ reportId, reportCode, ...kpis }),
-          message: 'Informe guardado en Borrador.',
+          dataJson: JSON.stringify({
+            reportId: existingReportId,
+            report: {
+              ...existing,
+              periodYear,
+              periodMonth,
+              activityDate,
+              activityTitle,
+              activityType,
+              totalAttendance: extracted.totalAttendance,
+              newConvertsCount: extracted.newConvertsCount,
+              reconciliationsCount: extracted.reconciliationsCount,
+              baptizedCount: extracted.baptizedCount,
+              totalExpensesHnl: extracted.totalExpensesHnl,
+              pendingFollowUpsCount: extracted.pendingFollowUpsCount,
+              sectionsJson,
+              updatedAt: now,
+            },
+          }),
+          message: 'Borrador de actividad actualizado.',
         };
       }
 
-      throw new GovernanceHttpError(400, `Mutación de actividades no soportada: ${action}`);
-    }
+      if (
+        !DepartmentalGovernancePolicy.canEditDraft(
+          actor,
+          { departmentId, departmentSlug },
+          'ACTIVITY'
+        )
+      ) {
+        throw new GovernanceHttpError(
+          403,
+          'Solo el Operativo con permiso ✦ ACT de este departamento puede crear informes de actividades.'
+        );
+      }
 
-    throw new GovernanceHttpError(400, 'Operación GraphQL desconocida.');
-  } catch (err) {
-    if (err instanceof Error && err.name === 'ConditionalCheckFailedException') {
+      const reportId = crypto.randomUUID();
+      const reportGroupId = crypto.randomUUID();
+      const compactDate = activityDate.replace(/-/g, '');
+      const reportCode = `ACT-${departmentSlug.toUpperCase().slice(0, 10)}-${compactDate}-${reportId.slice(0, 4).toUpperCase()}-V1`;
+
+      const item: Record<string, unknown> = {
+        id: reportId,
+        churchId: actor.churchId,
+        departmentId,
+        departmentSlug,
+        departmentName,
+        periodYear,
+        periodMonth,
+        activityDate,
+        activityTitle,
+        activityType,
+        reportCode,
+        reportGroupId,
+        versionNumber: 1,
+        previousVersionId: null,
+        isLatestInGroup: true,
+        governanceLevel: 'DRAFT',
+        totalAttendance: extracted.totalAttendance,
+        newConvertsCount: extracted.newConvertsCount,
+        reconciliationsCount: extracted.reconciliationsCount,
+        baptizedCount: extracted.baptizedCount,
+        totalExpensesHnl: extracted.totalExpensesHnl,
+        pendingFollowUpsCount: extracted.pendingFollowUpsCount,
+        sectionsJson,
+        integrityHash: null,
+        createdByUserId: actor.userId,
+        createdByName: actor.fullName,
+        createdByRole: actor.baseRole,
+        createdAt: now,
+        updatedAt: now,
+        revisionRequestStatus: 'NONE',
+      };
+
+      await governanceDdb.send(
+        new PutCommand({
+          TableName: ENV.reportTable,
+          Item: item,
+          ConditionExpression: 'attribute_not_exists(id)',
+        })
+      );
+
+      if (extracted.evidenceFileIds.length > 0) {
+        await syncProtectedFileReferences({
+          env: ENV,
+          actor,
+          entityId: reportId,
+          entityLabel: `${departmentName} · ${activityTitle}`,
+          fileIds: extracted.evidenceFileIds,
+        });
+      }
+
+      await appendReportAuditAndSecurityLog({
+        env: ENV,
+        actor,
+        identity,
+        reportId,
+        reportGroupId,
+        departmentSlug,
+        versionNumber: 1,
+        action: 'ACTIVITY_DRAFT_CREATED',
+        details: `Borrador de actividad creado: "${activityTitle}" (${activityDate}) por ${actor.fullName}.`,
+      });
+
       return {
-        ok: false,
-        dataJson: null,
-        message: 'Conflicto de estado: el informe ya fue enviado o validado por otro usuario.',
+        ok: true,
+        dataJson: JSON.stringify({ reportId, report: item }),
+        message: 'Borrador de actividad guardado correctamente.',
       };
     }
-    const message = err instanceof Error ? err.message : 'Error interno en módulo de actividades.';
-    return { ok: false, dataJson: null, message };
+
+    if (action === 'SET_DRAFT_ARCHIVED') {
+      const reportId = String(payload.reportId ?? '').trim();
+      const archived = Boolean(payload.archived);
+      if (!reportId) {
+        throw new GovernanceHttpError(400, 'reportId es obligatorio.');
+      }
+
+      const existingRes = await governanceDdb.send(
+        new GetCommand({ TableName: ENV.reportTable, Key: { id: reportId } })
+      );
+      const existing = existingRes.Item;
+      if (!existing || existing.churchId !== actor.churchId) {
+        throw new GovernanceHttpError(404, 'Borrador no encontrado.');
+      }
+
+      const target = toReportTarget(existing);
+      if (!DepartmentalGovernancePolicy.canEditDraft(actor, target, 'ACTIVITY', target)) {
+        throw new GovernanceHttpError(
+          403,
+          'Solo el Operativo con permiso ✦ ACT puede archivar o reactivar este borrador.'
+        );
+      }
+
+      const sections = parseSectionsRecord(existing.sectionsJson);
+      sections.archivedDraft = archived;
+
+      await governanceDdb.send(
+        new UpdateCommand({
+          TableName: ENV.reportTable,
+          Key: { id: reportId },
+          ConditionExpression: 'governanceLevel = :draft',
+          UpdateExpression: 'SET sectionsJson = :sec, updatedAt = :now',
+          ExpressionAttributeValues: {
+            ':draft': 'DRAFT',
+            ':sec': JSON.stringify(sections),
+            ':now': now,
+          },
+        })
+      );
+
+      await appendReportAuditAndSecurityLog({
+        env: ENV,
+        actor,
+        identity,
+        reportId,
+        reportGroupId: String(existing.reportGroupId ?? ''),
+        departmentSlug: target.departmentSlug,
+        versionNumber: Number(existing.versionNumber ?? 1),
+        action: archived ? 'ACTIVITY_DRAFT_ARCHIVED' : 'ACTIVITY_DRAFT_UNARCHIVED',
+        details: archived
+          ? `Borrador archivado por ${actor.fullName}.`
+          : `Borrador reactivado por ${actor.fullName}.`,
+      });
+
+      return {
+        ok: true,
+        dataJson: JSON.stringify({ reportId, archived }),
+        message: archived ? 'Borrador archivado.' : 'Borrador reactivado.',
+      };
+    }
+
+    if (action === 'DELETE_ACTIVITY_DRAFT') {
+      const reportId = String(payload.reportId ?? '').trim();
+      if (!reportId) {
+        throw new GovernanceHttpError(400, 'reportId es obligatorio.');
+      }
+
+      const existingRes = await governanceDdb.send(
+        new GetCommand({ TableName: ENV.reportTable, Key: { id: reportId } })
+      );
+      const existing = existingRes.Item;
+      if (!existing || existing.churchId !== actor.churchId) {
+        throw new GovernanceHttpError(404, 'Borrador no encontrado.');
+      }
+
+      const target = toReportTarget(existing);
+      if (
+        Number(existing.versionNumber ?? 1) !== 1 ||
+        !DepartmentalGovernancePolicy.canEditDraft(actor, target, 'ACTIVITY', target)
+      ) {
+        throw new GovernanceHttpError(
+          403,
+          'Solo se pueden eliminar borradores iniciales (v1) en estado DRAFT por su Operativo creador.'
+        );
+      }
+
+      await governanceDdb.send(
+        new DeleteCommand({
+          TableName: ENV.reportTable,
+          Key: { id: reportId },
+          ConditionExpression: 'governanceLevel = :draft',
+          ExpressionAttributeValues: { ':draft': 'DRAFT' },
+        })
+      );
+
+      await appendReportAuditAndSecurityLog({
+        env: ENV,
+        actor,
+        identity,
+        reportId,
+        reportGroupId: String(existing.reportGroupId ?? ''),
+        departmentSlug: target.departmentSlug,
+        versionNumber: 1,
+        action: 'ACTIVITY_DRAFT_DELETED',
+        details: `Borrador inicial eliminado: "${String(existing.activityTitle ?? '')}".`,
+      });
+
+      return {
+        ok: true,
+        dataJson: JSON.stringify({ deletedId: reportId }),
+        message: 'Borrador de actividad eliminado.',
+      };
+    }
+
+    const lifecycleResult = await handleSharedGovernanceLifecycle({
+      env: ENV,
+      actor,
+      identity,
+      action,
+      payload,
+      buildHashInput: buildActivityHashInput,
+      onBeforeSendToReview: (report) => {
+        if (!String(report.activityTitle ?? '').trim() || !String(report.activityDate ?? '').trim()) {
+          throw new GovernanceHttpError(
+            400,
+            'Complete la fecha y el nombre de la actividad antes de enviarla a revisión.'
+          );
+        }
+      },
+      prepareValidatedSectionsJson: (report, mutPayload) => {
+        if (
+          mutPayload.institutionalSnapshot &&
+          typeof mutPayload.institutionalSnapshot === 'object' &&
+          !Array.isArray(mutPayload.institutionalSnapshot)
+        ) {
+          const sections = parseSectionsRecord(report.sectionsJson);
+          sections.institutionalSnapshot = mutPayload.institutionalSnapshot;
+          return JSON.stringify(sections);
+        }
+        return null;
+      },
+    });
+
+    if (lifecycleResult) {
+      return {
+        ok: true,
+        dataJson: JSON.stringify(lifecycleResult),
+        message: 'Operación de gobernanza de actividades ejecutada.',
+      };
+    }
+
+    throw new GovernanceHttpError(400, `Mutación de actividades no soportada: ${action}`);
+  } catch (err) {
+    const message =
+      err instanceof Error ? err.message : 'Error interno en el módulo de actividades departamentales.';
+    return {
+      ok: false,
+      dataJson: null,
+      message,
+    };
   }
 };

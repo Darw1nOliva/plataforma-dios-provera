@@ -1,7 +1,8 @@
 import type {
   ReportGovernanceLevel,
   ReportRevisionStatus,
-} from '@/lib/governance/departmentalGovernancePolicy';
+} from '../governance/departmentalGovernancePolicy';
+
 
 export const ACTIVITY_TYPES = [
   'Culto especial',

@@ -33,6 +33,7 @@ import {
 import { RevisionRequestModal } from '@/components/admin/governance/RevisionRequestModal';
 
 interface MinistryOption {
+  id: string;
   slug: string;
   name: string;
 }
@@ -311,35 +312,56 @@ export function FinanceWorkspace() {
         setNewPeriodCurrencyCode(resolvedCurrency);
 
         const list: MinistryOption[] = (ministryRes.data ?? [])
-          .filter((m) => Boolean(m.slug && m.name))
+          .filter((m) => Boolean(m.slug && m.name) && m.status !== 'ARCHIVED')
           .map((m) => ({
+            id: String(m.id),
             slug: normalizeDepartmentSlug(m.slug),
             name: String(m.name),
           }));
 
-        if (actor.departmentId) {
-          const ownSlug = normalizeDepartmentSlug(actor.departmentId);
-          if (ownSlug && !list.some((d) => d.slug === ownSlug)) {
-            list.unshift({ slug: ownSlug, name: actor.departmentId });
-          }
-        }
-
         setDepartments(list);
 
-        const requestedSlug = normalizeDepartmentSlug(requestedDeptParam);
+        if (actor.baseRole === 'AUD' || actor.baseRole === 'MIEM') {
+          setSelectedDeptSlug('');
+          setActiveTab('PUBLISHED_L3');
+          return;
+        }
+
+        const requestedClean = (requestedDeptParam ?? '').trim();
+        const requestedMatch = requestedClean
+          ? list.find(
+              (d) =>
+                d.id === requestedClean ||
+                d.slug === normalizeDepartmentSlug(requestedClean)
+            )
+          : undefined;
+
         if (
-          requestedSlug &&
-          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, requestedSlug)
+          requestedMatch &&
+          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, {
+            departmentId: requestedMatch.id,
+            departmentSlug: requestedMatch.slug,
+          })
         ) {
-          setSelectedDeptSlug(requestedSlug);
+          setSelectedDeptSlug(requestedMatch.slug);
           setActiveTab('CONTAINER');
           return;
         }
 
         if (actor.departmentId) {
-          const ownSlug = normalizeDepartmentSlug(actor.departmentId);
-          if (DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, ownSlug)) {
-            setSelectedDeptSlug(ownSlug);
+          const actorDeptClean = actor.departmentId.trim();
+          const ownMatch = list.find(
+            (d) =>
+              d.id === actorDeptClean || d.slug === normalizeDepartmentSlug(actorDeptClean)
+          );
+          if (
+            ownMatch &&
+            DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, {
+              departmentId: ownMatch.id,
+              departmentSlug: ownMatch.slug,
+            })
+          ) {
+            setSelectedDeptSlug(ownMatch.slug);
             setActiveTab('CONTAINER');
             return;
           }
@@ -353,9 +375,7 @@ export function FinanceWorkspace() {
 
         setActiveTab('PUBLISHED_L3');
       } catch {
-        if (actor.departmentId) {
-          setSelectedDeptSlug(normalizeDepartmentSlug(actor.departmentId));
-        }
+        setActiveTab('PUBLISHED_L3');
       }
     };
 
@@ -365,10 +385,23 @@ export function FinanceWorkspace() {
     };
   }, [actor, requestedDeptParam]);
 
+  const selectedDeptObj = useMemo(
+    () => departments.find((d) => d.slug === selectedDeptSlug) ?? null,
+    [departments, selectedDeptSlug]
+  );
+
+  const selectedDeptRef = useMemo(
+    () => ({
+      departmentId: selectedDeptObj?.id ?? null,
+      departmentSlug: selectedDeptSlug,
+    }),
+    [selectedDeptObj, selectedDeptSlug]
+  );
+
   const canAccessSelectedContainer = useMemo(() => {
     if (!actor || !selectedDeptSlug) return false;
-    return DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptSlug);
-  }, [actor, selectedDeptSlug]);
+    return DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptRef);
+  }, [actor, selectedDeptSlug, selectedDeptRef]);
 
   const loadReportsData = useCallback(
     async (isCancelled?: () => boolean) => {
@@ -384,10 +417,13 @@ export function FinanceWorkspace() {
 
         const contPromise =
           selectedDeptSlug &&
-          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptSlug)
+          DepartmentalGovernancePolicy.canAccessDepartmentContainer(actor, selectedDeptRef)
             ? client.queries.financeGovernanceQuery({
                 action: 'LIST_CONTAINER_REPORTS',
-                paramsJson: JSON.stringify({ departmentSlug: selectedDeptSlug }),
+                paramsJson: JSON.stringify({
+                  departmentId: selectedDeptObj?.id ?? undefined,
+                  departmentSlug: selectedDeptSlug,
+                }),
               })
             : Promise.resolve(null);
 
@@ -419,7 +455,7 @@ export function FinanceWorkspace() {
         }
       }
     },
-    [actor, selectedDeptSlug]
+    [actor, selectedDeptSlug, selectedDeptObj, selectedDeptRef]
   );
 
   useEffect(() => {
@@ -460,6 +496,7 @@ export function FinanceWorkspace() {
         const res = await client.queries.financeGovernanceQuery({
           action: 'LIST_SUGGESTIONS_AND_AUDIT',
           paramsJson: JSON.stringify({
+            departmentId: selectedDeptObj?.id ?? undefined,
             departmentSlug: selectedDeptSlug,
             reportId: targetReportId,
             reportGroupId: targetGroupId,
@@ -486,7 +523,7 @@ export function FinanceWorkspace() {
     return () => {
       active = false;
     };
-  }, [activePeriodReport, selectedDeptSlug]);
+  }, [activePeriodReport, selectedDeptSlug, selectedDeptObj]);
 
   const suggestions = useMemo(() => {
     if (!activePeriodReport || suggestionsState.reportId !== activePeriodReport.id) {
@@ -515,12 +552,13 @@ export function FinanceWorkspace() {
   const activeTarget = useMemo(() => {
     if (!activePeriodReport) return undefined;
     return {
+      departmentId: activePeriodReport.departmentId ?? selectedDeptObj?.id ?? null,
       departmentSlug: activePeriodReport.departmentSlug,
       governanceLevel: activePeriodReport.governanceLevel,
       revisionRequestStatus: activePeriodReport.revisionRequestStatus,
       isLatestInGroup: activePeriodReport.isLatestInGroup,
     };
-  }, [activePeriodReport]);
+  }, [activePeriodReport, selectedDeptObj]);
 
   const reportToPrint =
     activeTab === 'PUBLISHED_L3' && selectedPublishedPreview
@@ -538,13 +576,13 @@ export function FinanceWorkspace() {
   const canCreatePeriod = Boolean(
     actor &&
       selectedDeptSlug &&
-      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptSlug, 'FINANCE')
+      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptRef, 'FINANCE')
   );
   const canEditCurrentReport = Boolean(
     actor &&
       selectedDeptSlug &&
       activeTarget &&
-      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptSlug, 'FINANCE', activeTarget)
+      DepartmentalGovernancePolicy.canEditDraft(actor, selectedDeptRef, 'FINANCE', activeTarget)
   );
   const canSendToReview = Boolean(
     actor &&
@@ -555,7 +593,9 @@ export function FinanceWorkspace() {
     actor && activeTarget && DepartmentalGovernancePolicy.canCommentOrSuggest(actor, activeTarget)
   );
   const canReturnToDraft = Boolean(
-    actor && activeTarget && DepartmentalGovernancePolicy.canReturnToDraft(actor, activeTarget)
+    actor &&
+      activeTarget &&
+      DepartmentalGovernancePolicy.canReturnToDraft(actor, activeTarget, 'FINANCE')
   );
   const canValidate = Boolean(
     actor && activeTarget && DepartmentalGovernancePolicy.canValidateReport(actor, activeTarget)
@@ -576,11 +616,10 @@ export function FinanceWorkspace() {
   const canSeeVersionHistory = Boolean(
     actor &&
       selectedDeptSlug &&
-      DepartmentalGovernancePolicy.canViewPreviousVersions(actor, selectedDeptSlug)
+      DepartmentalGovernancePolicy.canViewPreviousVersions(actor, selectedDeptRef)
   );
 
-  const selectedDeptName =
-    departments.find((d) => d.slug === selectedDeptSlug)?.name || selectedDeptSlug;
+  const selectedDeptName = selectedDeptObj?.name || selectedDeptSlug;
 
   const runFinanceMutation = async (action: string, payload: Record<string, unknown>) => {
     if (busyAction) return;
@@ -624,7 +663,7 @@ export function FinanceWorkspace() {
       return;
     }
     await runFinanceMutation('CREATE_OR_GET_PERIOD', {
-      departmentId: selectedDeptSlug,
+      departmentId: selectedDeptObj?.id ?? selectedDeptSlug,
       departmentSlug: selectedDeptSlug,
       departmentName: selectedDeptName,
       periodYear: selectedYear,
@@ -817,7 +856,7 @@ export function FinanceWorkspace() {
                   className="admin-input w-full text-xs"
                 >
                   {departments.map((d) => (
-                    <option key={d.slug} value={d.slug}>
+                    <option key={d.id} value={d.slug}>
                       {d.name}
                     </option>
                   ))}
@@ -889,7 +928,7 @@ export function FinanceWorkspace() {
           ) : !activePeriodReport ? (
             <div className="editorial-card-static rounded-3xl p-8 text-center space-y-4">
               <p className="text-sm font-semibold text-crema">
-                No existe apertura contable para {selectedDeptName} —{' '}
+                No existe informe enviado o apertura contable visible para {selectedDeptName} —{' '}
                 {MONTH_NAMES[selectedMonth - 1]} {selectedYear}
               </p>
               {canCreatePeriod ? (
@@ -931,8 +970,8 @@ export function FinanceWorkspace() {
                 </div>
               ) : (
                 <p className="text-xs text-stone-400">
-                  El Operativo Financiero (OP ✦ FIN) de este departamento aún no ha abierto este
-                  mes contable.
+                  El Operativo Financiero (OP ✦ FIN) aún no ha enviado este período a revisión
+                  (los borradores en preparación son privados del Operativo creador).
                 </p>
               )}
             </div>
@@ -1027,7 +1066,9 @@ export function FinanceWorkspace() {
                         disabled={busyAction}
                         className="rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2 text-xs font-medium text-amber-200 hover:bg-amber-500/20 disabled:opacity-50"
                       >
-                        Devolver a borrador
+                        {actor.baseRole === 'OP'
+                          ? 'Retirar de revisión (volver a borrador)'
+                          : 'Devolver a borrador'}
                       </button>
                     )}
 

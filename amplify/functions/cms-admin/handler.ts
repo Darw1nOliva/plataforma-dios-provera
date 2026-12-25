@@ -1,4 +1,3 @@
-
 import { randomUUID } from 'node:crypto';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -7,7 +6,7 @@ import {
   PutCommand,
   UpdateCommand,
   DeleteCommand,
-ScanCommand,
+  ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 
 const ddb = DynamoDBDocumentClient.from(new DynamoDBClient({}));
@@ -108,6 +107,45 @@ function isAllowedStorageKey(key: string): boolean {
   );
 }
 
+async function resolveMinistryRecord(
+  deptRef: string
+): Promise<{ id: string; slug: string; name: string; status: string } | null> {
+  const cleanRef = deptRef.trim();
+  if (!cleanRef || !MINISTRY_TABLE) return null;
+
+  const directRes = await ddb.send(
+    new GetCommand({
+      TableName: MINISTRY_TABLE,
+      Key: { id: cleanRef },
+    })
+  );
+  if (directRes.Item) {
+    return {
+      id: String(directRes.Item.id),
+      slug: String(directRes.Item.slug ?? slugifyDept(String(directRes.Item.name ?? ''))),
+      name: String(directRes.Item.name ?? ''),
+      status: String(directRes.Item.status ?? 'ACTIVE'),
+    };
+  }
+
+  const scanRes = await ddb.send(new ScanCommand({ TableName: MINISTRY_TABLE }));
+  const targetSlug = slugifyDept(cleanRef);
+  const matched = (scanRes.Items ?? []).find(
+    (item) =>
+      String(item.id) === cleanRef ||
+      slugifyDept(String(item.slug ?? '')) === targetSlug ||
+      slugifyDept(String(item.name ?? '')) === targetSlug
+  );
+  if (!matched) return null;
+
+  return {
+    id: String(matched.id),
+    slug: String(matched.slug ?? slugifyDept(String(matched.name ?? ''))),
+    name: String(matched.name ?? ''),
+    status: String(matched.status ?? 'ACTIVE'),
+  };
+}
+
 async function resolveStoredFileForChurch(
   fileId: string,
   churchId: string
@@ -174,7 +212,6 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
 
   if ((!userId && !claimEmail) || !USER_PROFILE_TABLE) return null;
 
-  // 1. Búsqueda primaria O(1) por sub de Cognito
   let item: Record<string, unknown> | undefined;
   if (userId) {
     const res = await ddb.send(
@@ -186,7 +223,6 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
     item = res.Item;
   }
 
-  // 2. Respaldo por correo verificado (si el perfil fue pre-creado en /admin/usuarios antes de vincular sub)
   if (!item && claimEmail) {
     const scanRes = await ddb.send(
       new ScanCommand({
@@ -200,7 +236,6 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
     item = scanRes.Items?.[0];
   }
 
-  // 3. Respaldo controlado si Cognito confirma pertenencia a los grupos SA o ADM
   if (!item) {
     const claimsRecord = identity?.claims as Record<string, unknown> | undefined;
     const rawGroups = claimsRecord?.['cognito:groups'];
@@ -233,7 +268,6 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
   const resolvedRole = (item.baseRole as ActorProfile['baseRole']) ?? 'MIEM';
   const rawStatus = (item.status as ActorProfile['status']) ?? 'ACTIVE';
 
-  // Permite operar a SA/ADM autenticados si aún figuran en FIRST_LOGIN; mantiene bloqueo estricto a DISABLED
   const effectiveStatus: ActorProfile['status'] =
     rawStatus === 'FIRST_LOGIN' && (resolvedRole === 'SA' || resolvedRole === 'ADM')
       ? 'ACTIVE'
@@ -248,7 +282,7 @@ async function loadVerifiedActor(identity?: AppSyncIdentity): Promise<ActorProfi
     email: String(item.email ?? claimEmail ?? 'desconocido@addiosproveera.org'),
     fullName: String(item.fullName ?? 'Usuario Institucional'),
     baseRole: resolvedRole,
-    departmentId: item.departmentId ? String(item.departmentId) : null,
+    departmentId: item.departmentId ? String(item.departmentId).trim() : null,
     canMedia: Boolean(item.canMedia) || resolvedRole === 'SA' || resolvedRole === 'ADM',
     status: effectiveStatus,
   };
@@ -552,28 +586,40 @@ export const handler = async (event: AppSyncEvent) => {
     let resolvedMinistryId: string | null = null;
     let resolvedMinistryName: string | null = null;
 
-    if (requestedMinistryId && MINISTRY_TABLE) {
-      const mRes = await ddb.send(
-        new GetCommand({
-          TableName: MINISTRY_TABLE,
-          Key: { id: requestedMinistryId },
-        })
-      );
-      if (!mRes.Item || mRes.Item.status === 'ARCHIVED') {
+    if (requestedMinistryId) {
+      const requestedMinistry = await resolveMinistryRecord(requestedMinistryId);
+      if (!requestedMinistry || requestedMinistry.status === 'ARCHIVED') {
         return {
           ok: false,
           message: 'El ministerio o departamento seleccionado no existe o está archivado.',
         };
       }
-      resolvedMinistryId = String(mRes.Item.id);
-      resolvedMinistryName = String(mRes.Item.name);
+      resolvedMinistryId = requestedMinistry.id;
+      resolvedMinistryName = requestedMinistry.name;
     }
 
     if (!isCentralAdmin) {
-      const userDept = actor.departmentId ?? '';
-      if (!resolvedMinistryName) {
-        resolvedMinistryName = userDept;
-      } else if (slugifyDept(resolvedMinistryName) !== slugifyDept(userDept)) {
+      const actorDeptRef = actor.departmentId ?? '';
+      const actorMinistry = await resolveMinistryRecord(actorDeptRef);
+
+      if (!actorMinistry || actorMinistry.status === 'ARCHIVED') {
+        await writeAuditLog({
+          actorUserId: actor.userId,
+          actorEmail: actor.email,
+          actorRole: actor.baseRole,
+          action: 'CMS_DEPT_INVALID_BLOCKED',
+          outcome: 'BLOCKED',
+          ipAddress,
+          details: `Departamento asignado inexistente o archivado (${actorDeptRef || 'vacío'}).`,
+        });
+        return {
+          ok: false,
+          message:
+            'Tu ministerio o departamento asignado no está activo o no fue encontrado en el catálogo.',
+        };
+      }
+
+      if (resolvedMinistryId && resolvedMinistryId !== actorMinistry.id) {
         await writeAuditLog({
           actorUserId: actor.userId,
           actorEmail: actor.email,
@@ -581,7 +627,7 @@ export const handler = async (event: AppSyncEvent) => {
           action: 'CMS_DEPT_SPOOF_BLOCKED',
           outcome: 'BLOCKED',
           ipAddress,
-          details: `Intento de publicar bajo "${resolvedMinistryName}" siendo de "${userDept}".`,
+          details: `Intento de publicar bajo ministerio ID "${resolvedMinistryId}" siendo de "${actorMinistry.id}" (${actorMinistry.name}).`,
         });
         return {
           ok: false,
@@ -589,6 +635,9 @@ export const handler = async (event: AppSyncEvent) => {
             'Solo puedes publicar noticias o eventos correspondientes a tu propio ministerio o departamento.',
         };
       }
+
+      resolvedMinistryId = actorMinistry.id;
+      resolvedMinistryName = actorMinistry.name;
     }
 
     const canPinNotice = isCentralAdmin || actor.baseRole === 'LIDER';
@@ -697,10 +746,19 @@ export const handler = async (event: AppSyncEvent) => {
       return { ok: false, message: 'La publicación solicitada no existe.' };
     }
 
-    const sameDept =
-      Boolean(actor.departmentId) &&
-      Boolean(existing.ministryName) &&
-      slugifyDept(String(existing.ministryName)) === slugifyDept(actor.departmentId ?? '');
+    let sameDept = false;
+    if (!isCentralAdmin && isDeptPublisher && actor.departmentId) {
+      const actorMinistry = await resolveMinistryRecord(actor.departmentId);
+      if (actorMinistry && actorMinistry.status !== 'ARCHIVED') {
+        const existingMinistryId = existing.ministryId ? String(existing.ministryId).trim() : '';
+        if (existingMinistryId) {
+          sameDept = existingMinistryId === actorMinistry.id;
+        } else if (existing.ministryName) {
+          sameDept =
+            slugifyDept(String(existing.ministryName)) === slugifyDept(actorMinistry.name);
+        }
+      }
+    }
 
     if (!isCentralAdmin && !(isDeptPublisher && sameDept)) {
       await writeAuditLog({
@@ -803,4 +861,3 @@ export const handler = async (event: AppSyncEvent) => {
     message: `Operación CMS no soportada: ${fieldName}`,
   };
 };
-

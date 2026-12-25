@@ -35,7 +35,7 @@ export const BASE_ROLE_META: Record<
     label: 'Auditor de Informes (Solo Lectura)',
     shortLabel: 'AUD',
     description:
-      'Consulta en modo solo lectura de los informes financieros y de actividades publicados por departamento en Nivel 3; sin acceso a bitácoras de seguridad, perfiles ni borradores internos.',
+      'Consulta temporal en modo solo lectura de los informes financieros y de actividades publicados en Nivel 3; sin acceso a bitácoras de seguridad, perfiles ni borradores internos.',
     requiresDepartment: false,
   },
   MIEM: {
@@ -80,12 +80,10 @@ export interface RolePermissions {
   canCreateActivity: boolean;
   canApproveActivity: boolean;
   canArchiveRecords: boolean;
-  // Permisos granulares del Administrador de Archivos (aditivos)
   canAccessFileManager: boolean;
   canUploadFiles: boolean;
   canManageOriginalFiles: boolean;
   canDeleteOriginalFiles: boolean;
-  // Permisos de Gobernanza en 3 Niveles — Módulos 3 y 4 (aditivos)
   canAccessFinanceWorkspace: boolean;
   canAccessActivitiesWorkspace: boolean;
   canSendFinanceToReview: boolean;
@@ -125,7 +123,6 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
   const isADM = ctx.baseRole === 'ADM';
   const isLider = ctx.baseRole === 'LIDER';
   const isOP = ctx.baseRole === 'OP';
-  const isAUD = ctx.baseRole === 'AUD';
 
   return {
     canAccessUsersModule: isSA || isADM,
@@ -138,25 +135,22 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
       !isReadOnlyLock && (isSA || isADM || (deptWritable && (isLider || ctx.capabilities.media))),
     canManageCanva: !isReadOnlyLock && (isSA || isADM || (deptWritable && ctx.capabilities.media)),
 
-    // Finanzas con Segregación de Funciones (SoD) — AUD solo consulta Nivel 3 publicado
+    // Finanzas: solo OP ✦ FIN crea/edita borradores; LIDER/ADM/SA validan y publican; AUD/MIEM solo Nivel 3
     canCreateFinanceDraft: deptWritable && isOP && ctx.capabilities.finance,
     canValidateOrPublishFinance: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
-    canViewAllDepartmentsFinance: isSA || isADM || isAUD,
+    canViewAllDepartmentsFinance: isSA || isADM,
     canViewDetailedFinanceLedger:
       isSA || isADM || isLider || (isOP && ctx.capabilities.finance),
     canManageDonationInbox: deptWritable && (isOP || isLider) && ctx.capabilities.generalTreasury,
 
-    // Informes de actividades (9 secciones · ✦ ACT)
-    // SA, ADM, LIDER (de su depto) y OP ✦ ACT pueden crear/editar borradores; LIDER, ADM y SA validan/publican
-    canCreateActivity:
-      !isReadOnlyLock &&
-      (isSA || isADM || (deptWritable && (isLider || (isOP && ctx.capabilities.activities)))),
+    // Actividades (9 secciones): solo OP ✦ ACT crea/edita borradores; LIDER/ADM/SA validan y publican
+    canCreateActivity: deptWritable && isOP && ctx.capabilities.activities,
     canApproveActivity: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
 
     // Soft-Delete / Archivado inmutable
     canArchiveRecords: !isReadOnlyLock && (isSA || isADM),
 
-    // Administrador de Archivos Centralizado (SA, ADM y capacidades MED; sin acceso para AUD)
+    // Administrador de Archivos Centralizado (SA, ADM y capacidades MED; sin acceso para AUD/MIEM)
     canAccessFileManager: isSA || isADM || ctx.capabilities.media,
     canUploadFiles:
       !isReadOnlyLock &&
@@ -164,23 +158,19 @@ export function resolvePermissions(ctx: UserSecurityContext): RolePermissions {
     canManageOriginalFiles: !isReadOnlyLock && (isSA || isADM),
     canDeleteOriginalFiles: !isReadOnlyLock && (isSA || isADM),
 
-    // Gobernanza en 3 Niveles — Módulos 3 (Finanzas) y 4 (Actividades)
-    // Todos los usuarios autenticados acceden a Nivel 3 (Publicados); Niveles 1 y 2 se aíslan por departamento
+    // Gobernanza en 3 Niveles — Módulos 3 y 4 (AUD y MIEM solo ven Nivel 3 PUBLISHED)
     canAccessFinanceWorkspace: true,
     canAccessActivitiesWorkspace: true,
     canSendFinanceToReview: deptWritable && isOP && ctx.capabilities.finance,
-    canSendActivityToReview:
-      !isReadOnlyLock &&
-      (isSA || isADM || (deptWritable && (isLider || (isOP && ctx.capabilities.activities)))),
+    canSendActivityToReview: deptWritable && isOP && ctx.capabilities.activities,
     canValidateOrPublishActivity: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canCommentDepartmentReports: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
     canRequestReportRevision:
-      (!isReadOnlyLock && (isSA || isADM)) ||
-      (deptWritable &&
-        (isLider || (isOP && (ctx.capabilities.finance || ctx.capabilities.activities)))),
+      deptWritable &&
+      ((isOP && (ctx.capabilities.finance || ctx.capabilities.activities)) || isLider),
     canResolveReportRevision: !isReadOnlyLock && (isSA || isADM),
     canPublishReportsLevel3: !isReadOnlyLock && (isSA || isADM || (deptWritable && isLider)),
-    canViewAllDepartmentsActivities: isSA || isADM || isAUD,
+    canViewAllDepartmentsActivities: isSA || isADM,
 
     // Caducidad por inactividad
     sessionTimeoutMinutes: isSA || isADM ? 15 : 30,

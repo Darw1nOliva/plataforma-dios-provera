@@ -158,7 +158,7 @@ export function CmsMinistriesTab({
     const effectiveName = editingMinistry && !isSA ? editingMinistry.name : minName.trim();
     if (effectiveName.length < 2) return;
 
-    const trimmedCoverUrl = minCoverUrl.trim();
+    const trimmedCoverUrl = isSA ? minCoverUrl.trim() : '';
     if (trimmedCoverUrl.length > 0 && !isValidHttpsUrl(trimmedCoverUrl)) {
       setFeedback({
         type: 'error',
@@ -188,7 +188,7 @@ export function CmsMinistriesTab({
         const coverChanged =
           finalCoverFileId !== prevCoverFileId ||
           finalCoverKey !== prevCoverKey ||
-          finalCoverUrl !== prevCoverUrl;
+          (isSA && finalCoverUrl !== prevCoverUrl);
 
         const updatePayload: {
           id: string;
@@ -213,11 +213,13 @@ export function CmsMinistriesTab({
           updatePayload.name = effectiveName;
         }
 
-        // Solo envía campos de portada si realmente fueron modificados
+        // Solo envía campos de portada si fueron modificados; coverUrl solo se toca si isSA cambió ese campo
         if (coverChanged) {
           updatePayload.coverFileId = finalCoverFileId;
           updatePayload.coverKey = finalCoverKey;
-          updatePayload.coverUrl = finalCoverUrl;
+          if (isSA && finalCoverUrl !== prevCoverUrl) {
+            updatePayload.coverUrl = finalCoverUrl;
+          }
           shouldSyncCoverRef = true;
         }
 
@@ -238,19 +240,37 @@ export function CmsMinistriesTab({
             ? Math.max(...sortedMinistries.map((m) => m.sortOrder)) + 1
             : 1;
 
-        const res = await client.models.Ministry.create({
+        const createPayload: {
+          slug: string;
+          name: string;
+          shortDescription?: string | null;
+          scheduleInfo?: string | null;
+          coverFileId?: string | null;
+          coverKey?: string | null;
+          coverUrl?: string | null;
+          sortOrder: number;
+          status: MinistryStatus;
+          createdBy?: string;
+          updatedBy?: string;
+        } = {
           slug: uniqueSlug,
           name: effectiveName,
           shortDescription: minDescription.trim() || null,
           scheduleInfo: minScheduleInfo.trim() || null,
           coverFileId: finalCoverFileId,
           coverKey: finalCoverKey,
-          coverUrl: finalCoverUrl,
           sortOrder: nextOrder,
           status: minStatus,
           createdBy: session.email,
           updatedBy: session.email,
-        });
+        };
+
+        // Evita enviar coverUrl: null cuando no se usa URL externa (previene rechazo field-level en AppSync)
+        if (isSA && finalCoverUrl) {
+          createPayload.coverUrl = finalCoverUrl;
+        }
+
+        const res = await client.models.Ministry.create(createPayload);
         if (res.errors?.length) throw new Error(res.errors[0]?.message);
         savedMinistryId = res.data?.id ?? null;
         shouldSyncCoverRef = Boolean(finalCoverFileId);
@@ -752,16 +772,16 @@ export function CmsMinistriesTab({
                 value={{
                   fileId: minCoverFileId,
                   storageKey: minCoverKey,
-                  externalUrl: minCoverUrl,
+                  externalUrl: isSA ? minCoverUrl : undefined,
                 }}
                 onChange={(next) => {
                   setMinCoverFileId(next.fileId);
                   setMinCoverKey(next.storageKey);
-                  setMinCoverUrl(next.externalUrl ?? '');
+                  setMinCoverUrl(isSA ? (next.externalUrl ?? '') : '');
                 }}
                 allowedCategories={['IMAGE']}
-                allowExternalUrl
-                externalUrlPlaceholder="Opcional: https://dominio-seguro.org/ministerio.webp"
+                allowExternalUrl={isSA}
+                externalUrlPlaceholder="Opcional (SA): https://dominio-seguro.org/ministerio.webp"
                 defaultUploadVisibility="PUBLIC_PORTAL"
                 publicPortalField
                 removeButtonLabel="Quitar imagen"

@@ -1,5 +1,10 @@
 import { defineFunction, secret } from '@aws-amplify/backend';
 
+const appBaseUrl =
+  process.env.AWS_BRANCH === 'dev'
+    ? 'https://dev.addiosproveera.org'
+    : 'https://addiosproveera.org';
+
 export const userAdmin = defineFunction({
   name: 'user-admin',
   entry: './handler.ts',
@@ -13,6 +18,6 @@ export const userAdmin = defineFunction({
     CLOUDFLARE_EMAIL_API_TOKEN: secret('CLOUDFLARE_EMAIL_API_TOKEN'),
     MAIL_FROM_ADDRESS: 'notificaciones@addiosproveera.org',
     MAIL_FROM_NAME: 'Iglesia Dios Proveerá — Administración',
-    APP_BASE_URL: 'https://dev.addiosproveera.org',
+    APP_BASE_URL: appBaseUrl,
   },
 });
