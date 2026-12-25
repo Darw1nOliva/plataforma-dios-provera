@@ -8,7 +8,6 @@ import {
   KeyRound,
   CheckCircle2,
   AlertTriangle,
-  Send,
   X,
   Lock,
   Eye,
@@ -22,6 +21,10 @@ import {
 import { generateClient } from 'aws-amplify/data';
 import type { Schema } from '@/../amplify/data/resource';
 import { useAuth } from '@/components/auth/AuthProvider';
+import {
+  CognitoStepUpBox,
+  ensureFreshCognitoStepUp,
+} from '@/components/admin/security/CognitoStepUpBox';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
 import {
   BASE_ROLE_META,
@@ -195,7 +198,7 @@ function generateClientTemporaryPassword(): string {
 }
 
 export function UsersManagementPanel() {
-  const { session } = useAuth();
+  const { session, refreshSession } = useAuth();
 
   const [users, setUsers] = useState<UserRecord[]>([]);
   const [ministries, setMinistries] = useState<MinistryOption[]>([]);
@@ -233,10 +236,9 @@ export function UsersManagementPanel() {
   const [formCanGeneralTreasury, setFormCanGeneralTreasury] = useState(false);
   const [formReason, setFormReason] = useState('');
 
-  // Step-Up Auth
-  const [stepUpCode, setStepUpCode] = useState('');
-  const [stepUpBusy, setStepUpBusy] = useState(false);
-  const [stepUpHint, setStepUpHint] = useState<string | null>(null);
+  // Step-Up Auth (Cognito SRP + MFA TOTP)
+  const [stepUpPassword, setStepUpPassword] = useState('');
+  const [stepUpTotp, setStepUpTotp] = useState('');
 
   const canMutateUsers = Boolean(session?.permissions.canAccessUsersModule);
   const canViewDirectory = canMutateUsers;
@@ -254,8 +256,8 @@ export function UsersManagementPanel() {
     setModalMode('NONE');
     setSelectedUser(null);
     setModalError(null);
-    setStepUpCode('');
-    setStepUpHint(null);
+    setStepUpPassword('');
+    setStepUpTotp('');
     setFormReason('');
     setFormTempPassword('');
     setShowTempPassword(false);
@@ -525,8 +527,8 @@ export function UsersManagementPanel() {
     setFormCanMedia(false);
     setFormCanGeneralTreasury(false);
     setFormReason('');
-    setStepUpCode('');
-    setStepUpHint(null);
+    setStepUpPassword('');
+    setStepUpTotp('');
     setModalError(null);
     setModalMode('CREATE');
   };
@@ -548,8 +550,8 @@ export function UsersManagementPanel() {
     setFormCanMedia(target.canMedia);
     setFormCanGeneralTreasury(target.canGeneralTreasury);
     setFormReason('');
-    setStepUpCode('');
-    setStepUpHint(null);
+    setStepUpPassword('');
+    setStepUpTotp('');
     setModalError(null);
     setModalMode('EDIT');
   };
@@ -572,8 +574,8 @@ export function UsersManagementPanel() {
     }
     setSelectedUser(target);
     setFormReason('');
-    setStepUpCode('');
-    setStepUpHint(null);
+    setStepUpPassword('');
+    setStepUpTotp('');
     setModalError(null);
     setModalMode('STATUS');
   };
@@ -589,8 +591,8 @@ export function UsersManagementPanel() {
     }
     setSelectedUser(target);
     setFormReason('');
-    setStepUpCode('');
-    setStepUpHint(null);
+    setStepUpPassword('');
+    setStepUpTotp('');
     setModalError(null);
     setModalMode('MFA_RESET');
   };
@@ -608,8 +610,8 @@ export function UsersManagementPanel() {
     setFormTempPassword('');
     setShowTempPassword(false);
     setFormReason('');
-    setStepUpCode('');
-    setStepUpHint(null);
+    setStepUpPassword('');
+    setStepUpTotp('');
     setModalError(null);
     setModalMode('PASSWORD_RESET');
   };
@@ -635,46 +637,9 @@ export function UsersManagementPanel() {
     }
   };
 
-  const requestStepUp = async (
-    action:
-      | 'CREATE_ELEVATED_USER'
-      | 'UPDATE_USER'
-      | 'SET_USER_STATUS'
-      | 'MFA_RESET'
-      | 'SET_USER_PASSWORD',
-    targetUserId?: string
-  ) => {
-    setStepUpBusy(true);
-    setModalError(null);
-    setStepUpHint(null);
-
-    try {
-      const client = generateClient<Schema>({ authMode: 'userPool' });
-      const { data, errors } = await client.mutations.requestAdminStepUpCode({
-        action,
-        targetUserId: targetUserId || undefined,
-      });
-
-      if (errors?.length) {
-        setModalError(errors[0]?.message ?? 'No se pudo solicitar el código Step-Up.');
-        return;
-      }
-      if (!data?.ok) {
-        setModalError(data?.message ?? 'No se pudo emitir el código Step-Up.');
-        return;
-      }
-      setStepUpHint(data.message);
-    } catch (err) {
-      console.error('[STEP_UP_ERROR]', err);
-      setModalError('Error de conexión al solicitar el código de verificación Step-Up.');
-    } finally {
-      setStepUpBusy(false);
-    }
-  };
-
   const handleCreateSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!canMutateUsers) return;
+    if (!session || !canMutateUsers) return;
 
     if ((formRole === 'LIDER' || formRole === 'OP') && !formDepartment.trim()) {
       setModalError('Debes indicar o seleccionar un Ministerio o Departamento.');
@@ -695,6 +660,19 @@ export function UsersManagementPanel() {
     setModalError(null);
 
     try {
+      const stepUpCheck = await ensureFreshCognitoStepUp(session.email, {
+        password: stepUpPassword,
+        totpCode: stepUpTotp,
+      });
+      if (!stepUpCheck.ok) {
+        setModalError(stepUpCheck.errorMessage ?? 'No se pudo verificar tu identidad.');
+        setSubmitting(false);
+        return;
+      }
+      if (stepUpPassword || stepUpTotp) {
+        await refreshSession?.();
+      }
+
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const cleanEmail = formEmail.trim().toLowerCase();
       const cleanName = formFullName.trim();
@@ -711,7 +689,7 @@ export function UsersManagementPanel() {
         canGeneralTreasury:
           formRole === 'OP' || formRole === 'LIDER' ? formCanGeneralTreasury : false,
         auditExpiryDate: formRole === 'AUD' && formAuditExpiry ? formAuditExpiry : undefined,
-        stepUpCode: stepUpCode.trim() || undefined,
+        stepUpCode: undefined,
       });
 
       if (errors?.length || !data?.ok) {
@@ -732,6 +710,8 @@ export function UsersManagementPanel() {
       setModalMode('NONE');
       setSelectedUser(null);
       setFormTempPassword('');
+      setStepUpPassword('');
+      setStepUpTotp('');
       await loadDirectoryAndAudit();
     } catch (err) {
       console.error('[CREATE_USER_ERROR]', err);
@@ -757,6 +737,19 @@ export function UsersManagementPanel() {
     setModalError(null);
 
     try {
+      const stepUpCheck = await ensureFreshCognitoStepUp(session.email, {
+        password: stepUpPassword,
+        totpCode: stepUpTotp,
+      });
+      if (!stepUpCheck.ok) {
+        setModalError(stepUpCheck.errorMessage ?? 'No se pudo verificar tu identidad.');
+        setSubmitting(false);
+        return;
+      }
+      if (stepUpPassword || stepUpTotp) {
+        await refreshSession?.();
+      }
+
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const { data, errors } = await client.mutations.adminUpdateUser({
         targetUserId: selectedUser.userId,
@@ -770,7 +763,7 @@ export function UsersManagementPanel() {
           effectiveRole === 'OP' || effectiveRole === 'LIDER' ? formCanGeneralTreasury : false,
         auditExpiryDate: effectiveRole === 'AUD' && formAuditExpiry ? formAuditExpiry : undefined,
         reason: formReason.trim() || undefined,
-        stepUpCode: stepUpCode.trim() || undefined,
+        stepUpCode: undefined,
       });
 
       if (errors?.length || !data?.ok) {
@@ -781,6 +774,8 @@ export function UsersManagementPanel() {
       setBanner({ type: 'success', text: data.message });
       setModalMode('NONE');
       setSelectedUser(null);
+      setStepUpPassword('');
+      setStepUpTotp('');
       await loadDirectoryAndAudit();
     } catch (err) {
       console.error('[UPDATE_USER_ERROR]', err);
@@ -806,12 +801,25 @@ export function UsersManagementPanel() {
     setModalError(null);
 
     try {
+      const stepUpCheck = await ensureFreshCognitoStepUp(session.email, {
+        password: stepUpPassword,
+        totpCode: stepUpTotp,
+      });
+      if (!stepUpCheck.ok) {
+        setModalError(stepUpCheck.errorMessage ?? 'No se pudo verificar tu identidad.');
+        setSubmitting(false);
+        return;
+      }
+      if (stepUpPassword || stepUpTotp) {
+        await refreshSession?.();
+      }
+
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const { data, errors } = await client.mutations.adminSetUserStatus({
         targetUserId: selectedUser.userId,
         enabled: selectedUser.status === 'DISABLED',
         reason: trimmedReason,
-        stepUpCode: stepUpCode.trim() || undefined,
+        stepUpCode: undefined,
       });
 
       if (errors?.length || !data?.ok) {
@@ -824,6 +832,8 @@ export function UsersManagementPanel() {
       setBanner({ type: 'success', text: data.message });
       setModalMode('NONE');
       setSelectedUser(null);
+      setStepUpPassword('');
+      setStepUpTotp('');
       await loadDirectoryAndAudit();
     } catch (err) {
       console.error('[SET_STATUS_ERROR]', err);
@@ -849,11 +859,24 @@ export function UsersManagementPanel() {
     setModalError(null);
 
     try {
+      const stepUpCheck = await ensureFreshCognitoStepUp(session.email, {
+        password: stepUpPassword,
+        totpCode: stepUpTotp,
+      });
+      if (!stepUpCheck.ok) {
+        setModalError(stepUpCheck.errorMessage ?? 'No se pudo verificar tu identidad.');
+        setSubmitting(false);
+        return;
+      }
+      if (stepUpPassword || stepUpTotp) {
+        await refreshSession?.();
+      }
+
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const { data, errors } = await client.mutations.adminResetUserMfa({
         targetUserId: selectedUser.userId,
         reason: trimmedReason,
-        stepUpCode: stepUpCode.trim() || undefined,
+        stepUpCode: undefined,
       });
 
       if (errors?.length || !data?.ok) {
@@ -864,6 +887,8 @@ export function UsersManagementPanel() {
       setBanner({ type: 'success', text: data.message });
       setModalMode('NONE');
       setSelectedUser(null);
+      setStepUpPassword('');
+      setStepUpTotp('');
       await loadDirectoryAndAudit();
     } catch (err) {
       console.error('[MFA_RESET_ERROR]', err);
@@ -893,13 +918,26 @@ export function UsersManagementPanel() {
     setModalError(null);
 
     try {
+      const stepUpCheck = await ensureFreshCognitoStepUp(session.email, {
+        password: stepUpPassword,
+        totpCode: stepUpTotp,
+      });
+      if (!stepUpCheck.ok) {
+        setModalError(stepUpCheck.errorMessage ?? 'No se pudo verificar tu identidad.');
+        setSubmitting(false);
+        return;
+      }
+      if (stepUpPassword || stepUpTotp) {
+        await refreshSession?.();
+      }
+
       const client = generateClient<Schema>({ authMode: 'userPool' });
       const targetSnapshot = selectedUser;
       const { data, errors } = await client.mutations.adminResetUserPassword({
         targetUserId: targetSnapshot.userId,
         temporaryPassword: formTempPassword.length > 0 ? formTempPassword : undefined,
         reason: formReason.trim() || undefined,
-        stepUpCode: stepUpCode.trim() || undefined,
+        stepUpCode: undefined,
       });
 
       if (errors?.length || !data?.ok) {
@@ -922,6 +960,8 @@ export function UsersManagementPanel() {
       setModalMode('NONE');
       setSelectedUser(null);
       setFormTempPassword('');
+      setStepUpPassword('');
+      setStepUpTotp('');
       await loadDirectoryAndAudit();
     } catch (err) {
       console.error('[PASSWORD_RESET_ERROR]', err);
@@ -1397,8 +1437,8 @@ export function UsersManagementPanel() {
             <div>
               <h3 className="font-serif text-xl text-crema">Bitácora de Accesos y Seguridad</h3>
               <p className="text-xs text-muted">
-                Registro auditable inmutable de inicios de sesión, rechazos, códigos Step-Up,
-                reseteos MFA y cambios de cargo.
+                Registro auditable inmutable de inicios de sesión, rechazos, verificaciones
+                Step-Up, reseteos MFA y cambios de cargo.
               </p>
             </div>
             <ViewTransitionLink
@@ -1868,47 +1908,13 @@ export function UsersManagementPanel() {
                 )}
 
                 {(createNeedsStepUp || editNeedsStepUp) && (
-                  <div className="rounded-2xl p-4 bg-accent-soft/60 border border-accent space-y-3">
-                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                      <div>
-                        <p className="text-xs font-semibold text-crema">
-                          Verificación Step-Up Obligatoria
-                        </p>
-                        <p className="text-[11px] text-warm/90">
-                          Solicita un código de 6 dígitos a tu correo (o usa sesión TOTP menor a 5
-                          min).
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={stepUpBusy}
-                        onClick={() =>
-                          void requestStepUp(
-                            modalMode === 'CREATE' ? 'CREATE_ELEVATED_USER' : 'UPDATE_USER',
-                            selectedUser?.userId
-                          )
-                        }
-                        className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        <Send className="w-3.5 h-3.5" />
-                        {stepUpBusy ? 'Enviando...' : 'Enviar Código'}
-                      </button>
-                    </div>
-                    {stepUpHint && (
-                      <p className="text-[11px] text-emerald-300 [[data-theme=light]_&]:text-emerald-800">
-                        {stepUpHint}
-                      </p>
-                    )}
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      maxLength={6}
-                      value={stepUpCode}
-                      onChange={(e) => setStepUpCode(e.target.value.replace(/\D/g, ''))}
-                      placeholder="Código Step-Up de 6 dígitos (opcional si sesión < 5 min)"
-                      className="admin-input tracking-[0.25em] font-mono text-center"
-                    />
-                  </div>
+                  <CognitoStepUpBox
+                    password={stepUpPassword}
+                    onPasswordChange={setStepUpPassword}
+                    totpCode={stepUpTotp}
+                    onTotpCodeChange={setStepUpTotp}
+                    freshWindowLabel="5 min"
+                  />
                 )}
 
                 <div className="flex justify-end gap-3 pt-2">
@@ -2031,40 +2037,13 @@ export function UsersManagementPanel() {
                   />
                 </div>
 
-                <div className="rounded-2xl p-4 bg-accent-soft/60 border border-accent space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div>
-                      <p className="text-xs font-semibold text-crema">Autorización Step-Up</p>
-                      <p className="text-[11px] text-warm/90">
-                        Solicita un código de 6 dígitos a tu correo o usa una sesión TOTP menor a 5
-                        min.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={stepUpBusy}
-                      onClick={() => void requestStepUp('SET_USER_PASSWORD', selectedUser.userId)}
-                      className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      {stepUpBusy ? 'Enviando...' : 'Enviar Código'}
-                    </button>
-                  </div>
-                  {stepUpHint && (
-                    <p className="text-[11px] text-emerald-300 [[data-theme=light]_&]:text-emerald-800">
-                      {stepUpHint}
-                    </p>
-                  )}
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={stepUpCode}
-                    onChange={(e) => setStepUpCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Código Step-Up de 6 dígitos (opcional si sesión < 5 min)"
-                    className="admin-input tracking-[0.25em] font-mono text-center"
-                  />
-                </div>
+                <CognitoStepUpBox
+                  password={stepUpPassword}
+                  onPasswordChange={setStepUpPassword}
+                  totpCode={stepUpTotp}
+                  onTotpCodeChange={setStepUpTotp}
+                  freshWindowLabel="5 min"
+                />
 
                 <div className="flex justify-end gap-3 pt-2">
                   <button
@@ -2116,40 +2095,13 @@ export function UsersManagementPanel() {
                   />
                 </div>
 
-                <div className="rounded-2xl p-4 bg-accent-soft/60 border border-accent space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div>
-                      <p className="text-xs font-semibold text-crema">Autorización Step-Up</p>
-                      <p className="text-[11px] text-warm/90">
-                        Envía un código de 6 dígitos a tu correo o usa una sesión TOTP menor a 5
-                        min.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={stepUpBusy}
-                      onClick={() => void requestStepUp('SET_USER_STATUS', selectedUser.userId)}
-                      className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      {stepUpBusy ? 'Enviando...' : 'Enviar Código'}
-                    </button>
-                  </div>
-                  {stepUpHint && (
-                    <p className="text-[11px] text-emerald-300 [[data-theme=light]_&]:text-emerald-800">
-                      {stepUpHint}
-                    </p>
-                  )}
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={stepUpCode}
-                    onChange={(e) => setStepUpCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Código Step-Up de 6 dígitos"
-                    className="admin-input tracking-[0.25em] font-mono text-center"
-                  />
-                </div>
+                <CognitoStepUpBox
+                  password={stepUpPassword}
+                  onPasswordChange={setStepUpPassword}
+                  totpCode={stepUpTotp}
+                  onTotpCodeChange={setStepUpTotp}
+                  freshWindowLabel="5 min"
+                />
 
                 <div className="flex justify-end gap-3 pt-2">
                   <button
@@ -2205,42 +2157,13 @@ export function UsersManagementPanel() {
                   />
                 </div>
 
-                <div className="rounded-2xl p-4 bg-accent-soft/60 border border-accent space-y-3">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div>
-                      <p className="text-xs font-semibold text-crema">
-                        Verificación Step-Up Reforzada
-                      </p>
-                      <p className="text-[11px] text-warm/90">
-                        Solicita un código de 6 dígitos a tu correo (o usa sesión TOTP menor a 2
-                        min).
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={stepUpBusy}
-                      onClick={() => void requestStepUp('MFA_RESET', selectedUser.userId)}
-                      className="px-3.5 py-1.5 rounded-full bg-accent text-white text-xs font-semibold hover-bg-accent transition inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      {stepUpBusy ? 'Enviando...' : 'Enviar Código'}
-                    </button>
-                  </div>
-                  {stepUpHint && (
-                    <p className="text-[11px] text-emerald-300 [[data-theme=light]_&]:text-emerald-800">
-                      {stepUpHint}
-                    </p>
-                  )}
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    maxLength={6}
-                    value={stepUpCode}
-                    onChange={(e) => setStepUpCode(e.target.value.replace(/\D/g, ''))}
-                    placeholder="Código Step-Up de 6 dígitos"
-                    className="admin-input tracking-[0.25em] font-mono text-center"
-                  />
-                </div>
+                <CognitoStepUpBox
+                  password={stepUpPassword}
+                  onPasswordChange={setStepUpPassword}
+                  totpCode={stepUpTotp}
+                  onTotpCodeChange={setStepUpTotp}
+                  freshWindowLabel="2 min"
+                />
 
                 <div className="flex justify-end gap-3 pt-2">
                   <button

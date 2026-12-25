@@ -17,6 +17,7 @@ export interface GovernanceActorContext {
 export interface GovernanceDepartmentRef {
   departmentId?: string | null;
   departmentSlug?: string | null;
+  departmentName?: string | null;
 }
 
 export interface GovernanceReportTarget extends GovernanceDepartmentRef {
@@ -42,24 +43,29 @@ function isSameDepartment(
 ): boolean {
   const actorDept = (actor.departmentId ?? '').trim();
   if (!actorDept) return false;
+  const actorSlug = normalizeDepartmentSlug(actorDept);
 
   if (typeof target === 'string') {
     const cleanTarget = target.trim();
     if (!cleanTarget) return false;
     if (actorDept === cleanTarget) return true;
-    const actorSlug = normalizeDepartmentSlug(actorDept);
     const targetSlug = normalizeDepartmentSlug(cleanTarget);
     return Boolean(actorSlug && targetSlug && actorSlug === targetSlug);
   }
 
-  const targetId = (target.departmentId ?? '').trim();
-  if (targetId && actorDept === targetId) {
-    return true;
+  const candidates = [target.departmentId, target.departmentSlug, target.departmentName]
+    .map((v) => (v ?? '').trim())
+    .filter(Boolean);
+
+  for (const candidate of candidates) {
+    if (actorDept === candidate) return true;
+    const candidateSlug = normalizeDepartmentSlug(candidate);
+    if (actorSlug && candidateSlug && actorSlug === candidateSlug) {
+      return true;
+    }
   }
 
-  const targetSlug = normalizeDepartmentSlug(target.departmentSlug);
-  const actorSlug = normalizeDepartmentSlug(actorDept);
-  return Boolean(actorSlug && targetSlug && actorSlug === targetSlug);
+  return false;
 }
 
 function hasDomainCapability(actor: GovernanceActorContext, domain: GovernanceDomain): boolean {
@@ -183,12 +189,10 @@ export const DepartmentalGovernancePolicy = {
     if (report.revisionRequestStatus === 'PENDING') return false;
     if (!isSameDepartment(actor, report)) return false;
 
-    // En Finanzas, únicamente el OP (✦ FIN) solicita revisión para registrar contra-asientos en vN+1
     if (domain === 'FINANCE') {
       return actor.baseRole === 'OP' && actor.canFinance;
     }
 
-    // En Actividades, el OP (✦ ACT) o el LIDER del departamento pueden solicitar revisión
     if (actor.baseRole === 'LIDER') return true;
     return actor.baseRole === 'OP' && actor.canActivities;
   },
