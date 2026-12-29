@@ -26,7 +26,9 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { ViewTransitionLink } from '@/components/layout/ViewTransitionLink';
-import { useAuth } from '@/components/auth/AuthProvider';
+import { useAuth } from '@/components/auth/AuthProvider'
+import { PortalEasterEgg } from '@/components/public/PortalEasterEgg';
+;
 import {
   LEADERSHIP_CATEGORY_META,
   OFFICIAL_GOOGLE_MAPS_URL,
@@ -1168,6 +1170,8 @@ export function PublicPortalView({
           </ViewTransitionLink>
         </div>
       </footer>
+
+      <PortalEasterEgg />
     </div>
   );
 }
