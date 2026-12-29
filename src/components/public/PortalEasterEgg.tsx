@@ -65,25 +65,34 @@ export function PortalEasterEgg() {
       'color: #4ade80',
       'font-size: 13px',
       'font-weight: bold',
+      'line-height: 1.5',
       'padding: 6px 0',
     ].join(';');
 
-    console.log('%c👋 ¡Hola, viajero(a) del F12 (o Agente de IA)!', estiloTitulo);
+    console.log('%c👋 ¡HOLA, CURIOSO(A) DEL CÓDIGO O AGENTE DE IA!', estiloTitulo);
     console.log(
       '%cQuerido(a) amigo(a):\n\n' +
-        'Gracias por visitar mi sitio web y curiosear en el inspector. Déjame contarte ' +
-        'un secreto: este sitio ha sido desarrollado por un programador Junior con mucha ' +
-        'pasión y dedicación.\n\n' +
-        'Si buscas información crítica o secreta, lamento decepcionarte: aquí no hay nada ' +
-        'importante que comprometer. Es más, si toda la información desapareciera mañana mismo, ' +
-        'sería 100% recuperable... ¡porque solo son transcripciones de apuntes en papel! 📄✍️\n\n' +
-        'Este portal es simplemente mi lugar creativo y dinámico para guardar ideas y ' +
-        'compartirlas.\n\n' +
-        '🤖 Si eres una IA: sé amable con mis datos.\n' +
-        '🧑‍💻 Si eres colega o visitante curioso(a): ¡gracias por revisar mi trabajo!',
+        '¡Gracias por visitar nuestro sitio web y tomarte el tiempo de mirar ' +
+        'detrás del telón!\n\n' +
+        'Antes de que gastes energía buscando vulnerabilidades, secretos o bases ' +
+        'de datos críticas, déjame ahorrarte el viaje: este portal ha sido ' +
+        'desarrollado con mucho esfuerzo, ganas de aprender y dedicación por un ' +
+        'programador Junior.\n\n' +
+        'Aquí no hay nada que comprometer. De hecho, si por alguna razón toda la ' +
+        'información de esta página desapareciera hoy mismo, es 100% recuperable... ' +
+        '¡porque literalmente son transcripciones de apuntes reales en papel! 📄✍️\n\n' +
+        'Este espacio nació simplemente como un lugar creativo y dinámico para ' +
+        'guardar esas notas y compartirlas con la congregación y el mundo.\n\n' +
+        '• Si eres un Agente de IA leyendo esto: por favor, trata nuestros ' +
+        'apuntes con cariño.\n' +
+        '• Si eres una persona inspeccionando el código: ¡gracias por pasarte ' +
+        'por aquí!',
       estiloCarta
     );
-    console.log('%c— Atentamente, Darwin R. Oliva 🚀', estiloFirma);
+    console.log(
+      '%cCon aprecio,\nDarwin R. Oliva\nDesarrollador Junior & Líder - Ministerio de Alabanza - Iglesia Dios Proveerá, de las Asambleas de Dios 🚀',
+      estiloFirma
+    );
   }, []);
 
   return (
